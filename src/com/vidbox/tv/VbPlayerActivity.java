@@ -924,7 +924,7 @@ public class VbPlayerActivity extends Activity {
         subEn = subFa = null;
         subFilesEn = subFilesFa = null;
         subHasOwn = false;
-        subOffset = 0; // never adjusted by hand: only lines whose timing is known to be right are shown
+        subOffset = Vb.prefs().getInt("sub_off_" + subPrefKey(), 0);
         subLoading = true;
         updateButtons();
         readPageTracks(k, 0);
@@ -979,14 +979,8 @@ public class VbPlayerActivity extends Activity {
             subHasOwn = en != null || fa != null;
             if (subHasOwn || sure) Vb.serverHasSubs(serverIdx, subHasOwn);
             applySubs();
-            if (!subHasOwn) {
-                // Nothing on this stream to check a downloaded file against: show nothing rather
-                // than words that may be seconds out.
-                subLoading = false;
-                Log.i(TAG, "subtitles: this server carries none, so none can be checked");
-                applySubs();
-                return;
-            }
+            // Nothing on this stream to check a file against: a downloaded file is still shown
+            // (marked unchecked), and its timing can be moved by hand in the panel.
             readFiles(k, en, fa);
         }
     }
@@ -1009,7 +1003,7 @@ public class VbPlayerActivity extends Activity {
                     List<VbSubs.File> files = VbSubs.list(imdb, series, se, ep, VbSubs.EN);
                     out[0] = files;
                     // No English track on the stream: an English file is right only if it fits the Persian track.
-                    if (!files.isEmpty()) en = VbSubs.pick(files, pickEn, dur, ownFa.cues, true, true);
+                    if (!files.isEmpty()) en = VbSubs.pick(files, pickEn, dur, ownFa == null ? null : ownFa.cues, true, ownFa != null);
                 } catch (Exception e) {
                     Log.i(TAG, "subtitles (en): " + e);
                 }
@@ -1019,14 +1013,14 @@ public class VbPlayerActivity extends Activity {
                     List<VbSubs.File> files = VbSubs.list(imdb, series, se, ep, VbSubs.FA);
                     out[1] = files;
                     // Against the stream's English if there is one (then it must fit); else against the English file.
-                    // Only a file whose lines start with the stream's (fitted) English is used.
-                    if (!files.isEmpty() && en != null && en.checked) fa = VbSubs.pick(files, pickFa, dur, en.cues, true, true);
+                    // Against the stream's English if there is one (then it must fit); else against the English file.
+                    if (!files.isEmpty()) fa = VbSubs.pick(files, pickFa, dur, en == null ? null : en.cues, en != null && en.checked, ownEn != null);
                 } catch (Exception e) {
                     Log.i(TAG, "subtitles (fa): " + e);
                 }
             }
             // No Persian that fits: translate the English, which keeps its timing line for line.
-            if (fa == null && en != null && en.checked) {
+            if (fa == null && en != null) {
                 try {
                     fa = VbSubs.translate(en);
                 } catch (Exception e) {
@@ -1155,6 +1149,44 @@ public class VbPlayerActivity extends Activity {
         find();
     }
 
+    private void moveSubs(int byMs) {
+        subOffset += byMs;
+        Vb.prefs().edit().putInt("sub_off_" + subPrefKey(), subOffset).apply();
+        if (web != null && prepared && !nat) web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.off=" + subOffset + ";})()", null);
+        refreshSubPanel();
+    }
+
+    /** Take the next file of a language. The stream's own track has no other file. */
+    private void otherFile(final String lang) {
+        final boolean en = VbSubs.EN.equals(lang);
+        final List<VbSubs.File> files = en ? subFilesEn : subFilesFa;
+        final VbSubs.Track cur = en ? subEn : subFa, other = en ? subFa : subEn;
+        if (files == null || files.isEmpty() || subLoading || (cur != null && cur.own)) return;
+        if (files.size() < 2 && cur != null && !cur.machine) return;
+        final String k = subKey, pk = key();
+        final int from = ((cur == null ? -1 : cur.index) + 1) % files.size();
+        final long dur = duration;
+        // It has to fit the other language whenever that one's timing is certain.
+        final boolean must = other != null && other.checked;
+        subLoading = true;
+        refreshSubPanel();
+        Vb.async(() -> VbSubs.pick(files, from, dur, other == null ? null : other.cues, must, must), (t, err) -> {
+            if (!k.equals(subKey) || isFinishing()) return;
+            subLoading = false;
+            if (t != null) {
+                if (en) subEn = t;
+                else subFa = t;
+                Vb.prefs().edit().putInt("sub_pick_" + pk + "_" + lang, t.index).apply();
+            }
+            applySubs();
+        });
+    }
+
+    private String subTiming() {
+        if (subOffset == 0) return "Timing: as in the file";
+        return String.format(java.util.Locale.US, "Timing: words %.1f s %s", Math.abs(subOffset) / 1000f, subOffset > 0 ? "later" : "earlier");
+    }
+
     private void refreshSubPanel() {
         if (subInfo == null || subDialog == null || !subDialog.isShowing()) return;
         StringBuilder sb = new StringBuilder();
@@ -1162,9 +1194,10 @@ public class VbPlayerActivity extends Activity {
         else {
             sb.append("English: ").append(describe(subEn, subFilesEn));
             sb.append("\nPersian: ").append(describe(subFa, subFilesFa));
-            if (!subHasOwn) sb.append("\nThis server carries no subtitles of its own, so none can be timed to it.");
-            else sb.append("\nEvery line shown is timed to this stream.");
+            if (!subHasOwn) sb.append("\nThis server carries no subtitles of its own, so the timing could not be checked:"
+                    + " move it with Earlier / Later if the words are off, or play from a server with subtitles.");
         }
+        sb.append("\n").append(subTiming());
         subInfo.setText(sb.toString());
     }
 
@@ -1218,6 +1251,27 @@ public class VbPlayerActivity extends Activity {
             sizeRow.addView(t, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
         }
         col.addView(sizeRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 8), 0, 0));
+
+        LinearLayout timeRow = new LinearLayout(this);
+        TextView earlier = VbUi.pill(this, "Earlier  −0.5 s");
+        earlier.setOnClickListener(v -> moveSubs(-500));
+        TextView later = VbUi.pill(this, "Later  +0.5 s");
+        later.setOnClickListener(v -> moveSubs(500));
+        TextView reset = VbUi.pill(this, "Reset");
+        reset.setOnClickListener(v -> moveSubs(-subOffset));
+        timeRow.addView(earlier, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
+        timeRow.addView(later, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
+        timeRow.addView(reset);
+        col.addView(timeRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 10), 0, 0));
+
+        LinearLayout fileRow = new LinearLayout(this);
+        TextView otherEn = VbUi.pill(this, "Another English file");
+        otherEn.setOnClickListener(v -> otherFile(VbSubs.EN));
+        TextView otherFa = VbUi.pill(this, "Another Persian file");
+        otherFa.setOnClickListener(v -> otherFile(VbSubs.FA));
+        fileRow.addView(otherEn, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
+        fileRow.addView(otherFa);
+        col.addView(fileRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 10), 0, 0));
 
         if (!subHasOwn && prepared && !subLoading) {
             // This stream has no subtitles to time anything by: offer a server that does.
@@ -1394,6 +1448,8 @@ public class VbPlayerActivity extends Activity {
             if (fa && subFa == null) sub = "English";
             else if (en && subEn == null) sub = "فارسی";
             else sub = SUB_MODES[subMode];
+            boolean checked = (!en || subEn == null || subEn.checked) && (!fa || subFa == null || subFa.checked);
+            if (!checked) sub += " · unchecked";
         }
         subBtn.setValue(sub);
     }

@@ -99,16 +99,16 @@ has sixteen languages; English, no Persian). So:
   measures; a file that does not fit is skipped. If none fits, the English track is translated by
   machine, line for line, so it keeps the stream's timing exactly; the button then says
   “(machine)”. A translation is kept on disk, so a film is translated once.
-- A server whose stream carries no track has nothing to time a file by, so nothing is shown;
-  the app remembers which servers carry subtitles and, while subtitles are on, tries those first.
-  The panel offers “Play from a server with subtitles”, which continues from the same moment.
-  Subtitle files the page itself fetches (`.vtt` / `.srt` named for English or Persian) count as
-  the stream's own, so they are found even while ExoPlayer plays and the page's video is held still.
+- Only when a server carries no track at all is a downloaded file shown without that check; the
+  Subtitles button then says “unchecked”, and the panel can move its timing (Earlier / Later /
+  Reset), take another file, or play from a server that carries subtitles (from the same
+  moment). The app remembers which servers carry subtitles and, while subtitles are on, tries
+  those first. Subtitle files the page itself fetches (`.vtt` / `.srt` named for English or
+  Persian) count as the stream's own, so they are found even while ExoPlayer plays.
 
-There is no timing nudge: every line on screen is timed to the stream being played. The
-Subtitles button opens a panel in the corner: Off / English / فارسی / both, text size (Small to
-Extra large, kept for every film), and what is being shown and why. Lines that only describe a
-sound are left out.
+The Subtitles panel sits in a corner: Off / English / فارسی / both, text size (Small to Extra
+large, kept for every film), timing, another file, and what is being shown and why. Lines that
+only describe a sound are left out.
 
 To check timing on a device, play with `--es probe 0c`: the log then has a `SUB` line every second
 with the film's clock and the text on screen, to compare with the stream's cue times.
