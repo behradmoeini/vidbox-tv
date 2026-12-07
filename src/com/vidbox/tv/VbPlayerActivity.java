@@ -6,6 +6,9 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.graphics.Typeface;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
@@ -122,6 +125,8 @@ public class VbPlayerActivity extends Activity {
     private long natAsked;          // when ExoPlayer was given the address (0: not for this page)
     private boolean natBroken;      // ExoPlayer failed on this server's stream: use the page this time
     private String natUrl;
+    /** Subtitle files the page fetched for this stream: {url, "en"/"fa", Referer}. Its own, so in time. */
+    private final List<String[]> pageSubFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final java.util.Set<String> natSkip = new java.util.HashSet<>(); // short playlists: adverts
     private int natHeight;
     private TextView natSub;
@@ -130,11 +135,23 @@ public class VbPlayerActivity extends Activity {
 
     private FrameLayout root;
     private View overlay;
-    private TextView title, now, total, center, playBtn, speedBtn, serverBtn, subBtn;
+    private TextView title, subtitle, now, total, center;
+    private Ctl playBtn, speedBtn, serverBtn, subBtn;
+    private final List<View> row = new ArrayList<>(); // the controls along the bottom, left to right
+    private boolean shown = true;
+    private static final long HIDE_MS = 4500;
 
     // Subtitles
     private static final String[] SUB_MODES = {"Off", "English", "فارسی", "English + فارسی"};
     private int subMode;            // index in SUB_MODES
+    private static final String[] SUB_SIZES = {"Small", "Medium", "Large", "Extra large"};
+    private static final float[] SUB_SCALE = {0.8f, 1f, 1.25f, 1.5f};
+
+    /** How large the viewer wants the words, as a factor (kept for every film). */
+    private float subScale() {
+        int i = Math.max(0, Math.min(SUB_SCALE.length - 1, Vb.prefs().getInt("sub_size", 1)));
+        return SUB_SCALE[i];
+    }
     private int subOffset;          // ms; positive = the words come later
     private boolean subHasOwn;      // the server carries subtitle tracks of its own for this stream
     private List<VbSubs.File> subFilesEn, subFilesFa;
@@ -143,17 +160,12 @@ public class VbPlayerActivity extends Activity {
     private boolean subLoading, subLifted;
     private android.app.Dialog subDialog;
     private TextView subInfo;
-    private LinearLayout buttons;
     private float speed = 1f;
-    private ProgressBar spinner;
+    private Ring spinner;
     private Bar bar;
 
     private final Runnable hide = () -> {
-        if (playing() && seekTarget < 0) {
-            if (buttons.hasFocus()) root.requestFocus();
-            overlay.setVisibility(View.INVISIBLE);
-            liftSubs(false);
-        }
+        if (playing() && seekTarget < 0 && !failed) setShown(false);
     };
     private final Runnable commitSeek = this::commitSeek;
     private final Runnable tick = new Runnable() {
@@ -211,7 +223,7 @@ public class VbPlayerActivity extends Activity {
         natSub = new TextView(this);
         natSub.setTextColor(Color.WHITE);
         natSub.setGravity(Gravity.CENTER);
-        natSub.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        natSub.setTypeface(VbUi.font(this, true));
         natSub.setShadowLayer(VbUi.dp(this, 4), 0, 0, Color.BLACK);
         natSub.setLineSpacing(0, 1.1f);
         natSub.setVisibility(View.GONE);
@@ -222,58 +234,118 @@ public class VbPlayerActivity extends Activity {
         cover.setBackgroundColor(Color.BLACK);
         root.addView(cover, new FrameLayout.LayoutParams(-1, -1));
 
-        spinner = new ProgressBar(this);
-        root.addView(spinner, new FrameLayout.LayoutParams(VbUi.dp(this, 56), VbUi.dp(this, 56), Gravity.CENTER));
+        spinner = new Ring(this);
+        root.addView(spinner, new FrameLayout.LayoutParams(VbUi.dp(this, 64), VbUi.dp(this, 64), Gravity.CENTER));
 
         center = VbUi.label(this, "", 20, Color.WHITE, true);
         center.setGravity(Gravity.CENTER);
         center.setPadding(VbUi.dp(this, 20), VbUi.dp(this, 10), VbUi.dp(this, 20), VbUi.dp(this, 10));
-        center.setBackground(VbUi.round(0xD0000000, VbUi.dp(this, 12), 0, 0));
+        center.setBackground(VbUi.round(0xC0000000, VbUi.dp(this, 14), 0, 0));
         center.setVisibility(View.GONE);
         FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
         cl.topMargin = VbUi.dp(this, 90);
         root.addView(center, cl);
 
-        // Controls: title on top, progress and buttons at the bottom, each on a flat dark band.
+        // Controls, as in «شبکه نمایش خانگی» (design "floating bar"): the title in a small box at the
+        // top, and the seek line and every button in one rounded box floating over the bottom of
+        // the picture. No shade over the whole width, so the picture stays clear.
         FrameLayout ov = new FrameLayout(this);
-        title = VbUi.label(this, "", 20, Color.WHITE, true);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setBackground(VbUi.round(BOX, dp(16), 0, 0));
+        head.setPadding(dp(20), dp(12), dp(20), dp(14));
+        title = VbUi.label(this, "", 22, Color.WHITE, true);
         title.setSingleLine(true);
-        title.setPadding(VbUi.dp(this, 40), VbUi.dp(this, 24), VbUi.dp(this, 40), VbUi.dp(this, 16));
-        title.setBackgroundColor(0xB0000000);
-        ov.addView(title, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        title.setMaxWidth(getResources().getDisplayMetrics().widthPixels / 2);
+        head.addView(title);
+        subtitle = VbUi.label(this, "", 14, 0xCCFFFFFF, false);
+        head.addView(subtitle);
+        FrameLayout.LayoutParams tl = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
+        tl.setMargins(dp(48), dp(32), 0, 0);
+        ov.addView(head, tl);
 
         LinearLayout bottom = new LinearLayout(this);
         bottom.setOrientation(LinearLayout.VERTICAL);
-        bottom.setBackgroundColor(0xB0000000);
-        bottom.setPadding(VbUi.dp(this, 40), VbUi.dp(this, 14), VbUi.dp(this, 40), VbUi.dp(this, 24));
+        bottom.setBackground(VbUi.round(BOX, dp(30), 0, 0));
+        bottom.setClipChildren(false); // the seek bubble rises above the box
+        bottom.setClipToPadding(false);
+        bottom.setPadding(dp(20), dp(12), dp(20), dp(4));
         LinearLayout line = new LinearLayout(this);
-        line.setGravity(Gravity.CENTER_VERTICAL);
-        now = VbUi.label(this, "0:00", 15, Color.WHITE, false);
-        total = VbUi.label(this, "", 15, VbUi.DIM, false);
+        line.setClipChildren(false);
+        line.setClipToPadding(false);
+        line.setGravity(Gravity.BOTTOM);
+        line.setPadding(dp(14), dp(4), dp(14), dp(6));
+        now = timeLabel(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        total = timeLabel(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
         bar = new Bar(this);
-        line.addView(now, new LinearLayout.LayoutParams(VbUi.dp(this, 76), -2));
-        line.addView(bar, new LinearLayout.LayoutParams(0, VbUi.dp(this, 22), 1f));
-        total.setGravity(Gravity.END);
-        line.addView(total, new LinearLayout.LayoutParams(VbUi.dp(this, 76), -2));
+        bar.setOnFocusChangeListener((v, f) -> now.setTextColor(f ? VbUi.ACCENT : Color.WHITE));
+        bar.setOnClickListener(v -> {
+            if (seekTarget >= 0) commitSeekNow();
+            else toggle();
+        });
+        line.addView(now, new LinearLayout.LayoutParams(dp(84), dp(Bar.TRACK_FROM_BOTTOM * 2)));
+        line.addView(bar, new LinearLayout.LayoutParams(0, dp(Bar.HEIGHT), 1f));
+        line.addView(total, new LinearLayout.LayoutParams(dp(84), dp(Bar.TRACK_FROM_BOTTOM * 2)));
         bottom.addView(line);
-        buttons = new LinearLayout(this);
-        buttons.setGravity(Gravity.CENTER_VERTICAL);
+
+        // Transport buttons in the middle; subtitles, speed and server on the right.
+        FrameLayout rowFrame = new FrameLayout(this);
+        final LinearLayout transport = new LinearLayout(this);
+        transport.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         boolean series = Vb.TYPE_TV.equals(item.type);
-        if (series) button("Previous episode", v -> jump(-1));
-        button("−10 s", v -> nudge(-1, 0));
-        playBtn = button("Pause", v -> toggle());
-        button("+10 s", v -> nudge(1, 0));
-        if (series) button("Next episode", v -> jump(1));
-        buttons.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
-        subBtn = button("", v -> subtitlePanel());
-        speedBtn = button("", v -> nextSpeed());
-        serverBtn = button("", v -> pickServer());
-        bottom.addView(buttons, VbUi.lp(-1, -2, 0, VbUi.dp(this, 10), 0, 0));
-        ov.addView(bottom, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        if (series) addCtl(transport, Ctl.PREV, "Previous episode", 48, v -> jump(-1));
+        addCtl(transport, Ctl.BACK10, "Back 10 s", 48, v -> nudge(-1, 0));
+        playBtn = addCtl(transport, Ctl.PAUSE, "Pause", 60, v -> toggle());
+        addCtl(transport, Ctl.FWD10, "Forward 10 s", 48, v -> nudge(1, 0));
+        if (series) addCtl(transport, Ctl.NEXT, "Next episode", 48, v -> jump(1));
+        rowFrame.addView(transport, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL | Gravity.TOP));
+        final LinearLayout extras = new LinearLayout(this);
+        extras.setGravity(Gravity.TOP);
+        subBtn = addCtl(extras, Ctl.TEXT, "Subtitles", 48, v -> subtitlePanel());
+        speedBtn = addCtl(extras, Ctl.TEXT, "Speed", 48, v -> nextSpeed());
+        serverBtn = addCtl(extras, Ctl.TEXT, "Server", 48, v -> pickServer());
+        rowFrame.addView(extras, new FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT | Gravity.TOP));
+        // If the pills on the right reach the round buttons, move the buttons left until there is a gap.
+        rowFrame.addOnLayoutChangeListener((rv, l1, t1, r1, b1, l0, t0, r0, b0) -> {
+            float over = transport.getRight() + dp(20) - extras.getLeft();
+            float shift = over > 0 ? -Math.min(over, transport.getLeft()) : 0;
+            if (transport.getTranslationX() != shift) transport.setTranslationX(shift);
+        });
+        LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
+        rl.topMargin = dp(2);
+        bottom.addView(rowFrame, rl);
+        FrameLayout.LayoutParams bl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        int side = getResources().getDisplayMetrics().widthPixels / 10; // the box spans the middle 80%
+        bl.setMargins(side, 0, side, dp(28));
+        ov.addView(bottom, bl);
+        ov.setClipChildren(false);
         overlay = ov;
         root.addView(ov, new FrameLayout.LayoutParams(-1, -1));
         setContentView(root);
-        root.requestFocus();
+        playBtn.requestFocus();
+    }
+
+    /** The boxes the controls sit in: near-black, slightly see-through. */
+    private static final int BOX = 0xD914161A;
+
+    private int dp(float v) {
+        return VbUi.dp(this, v);
+    }
+
+    private TextView timeLabel(int gravity) {
+        TextView t = VbUi.label(this, "", 16, Color.WHITE, true);
+        t.setGravity(gravity);
+        return t;
+    }
+
+    private Ctl addCtl(LinearLayout parent, int kind, String name, int sizeDp, View.OnClickListener click) {
+        Ctl c = new Ctl(this, kind, name, sizeDp);
+        c.setOnClickListener(click);
+        // Round buttons get equal slots; the text ones are as wide as they need.
+        parent.addView(c, new LinearLayout.LayoutParams(kind == Ctl.TEXT ? -2 : dp(96), -2));
+        row.add(c);
+        return c;
     }
 
     @Override
@@ -310,7 +382,11 @@ public class VbPlayerActivity extends Activity {
     }
 
     private String heading() {
-        return Vb.TYPE_TV.equals(item.type) ? item.title + "  ·  Season " + season + " Episode " + episode : item.title;
+        return item.title;
+    }
+
+    private String subheading() {
+        return Vb.TYPE_TV.equals(item.type) ? "Season " + season + "  ·  Episode " + episode : "";
     }
 
     // ---------------------------------------------------------------- finding the stream
@@ -327,6 +403,8 @@ public class VbPlayerActivity extends Activity {
         resumeAt = Math.max(saved, 0);
         lastPos = resumeAt;
         title.setText(heading());
+        subtitle.setText(subheading());
+        VbUi.gone(subtitle, subheading().isEmpty());
         nextServer(null);
     }
 
@@ -362,6 +440,7 @@ public class VbPlayerActivity extends Activity {
         webPaused = false;
         webEnded = false;
         webPos = webDur = 0;
+        pageSubFiles.clear();
         releaseNative();
         natAsked = 0;
         // Testing one server ("probe"): leave the page uncovered so a screenshot shows what it is doing.
@@ -523,6 +602,7 @@ public class VbPlayerActivity extends Activity {
 
     /** Not the main thread: a request of the page. The first that is a film's playlist or file goes to ExoPlayer. */
     private void streamAsked(final int gen, WebResourceRequest req) {
+        subFileAsked(req);
         if (natBroken || natAsked != 0 || probeFlags.contains("w")) return;
         Uri u = req.getUrl();
         String path = u.getPath() == null ? "" : u.getPath().toLowerCase();
@@ -552,6 +632,56 @@ public class VbPlayerActivity extends Activity {
             if (gen != generation || natAsked != 0 || natBroken || isFinishing()) return;
             startNative(gen, url, h, hls);
         });
+    }
+
+    /** Not the main thread: note a subtitle file the page fetches, if its address names its language. */
+    private void subFileAsked(WebResourceRequest req) {
+        Uri u = req.getUrl();
+        String path = u.getPath() == null ? "" : u.getPath().toLowerCase();
+        if (!path.endsWith(".vtt") && !path.endsWith(".srt")) return;
+        String all = u.toString().toLowerCase();
+        if (all.contains("thumb") || all.contains("sprite") || all.contains("storyboard") || all.contains("preview")) return;
+        String lang = null;
+        if (all.matches(".*(\\b|_|/|-|=)(en|eng|english)(\\b|_|\\.|-|&|/).*")) lang = VbSubs.EN;
+        else if (all.matches(".*(\\b|_|/|-|=)(fa|per|fas|persian|farsi)(\\b|_|\\.|-|&|/).*")) lang = VbSubs.FA;
+        if (lang == null) return;
+        for (String[] f : pageSubFiles) if (f[0].equals(u.toString())) return;
+        String ref = req.getRequestHeaders() == null ? null : req.getRequestHeaders().get("Referer");
+        pageSubFiles.add(new String[]{u.toString(), lang, ref});
+        Log.i(TAG, "subtitles: the page fetched a " + lang + " file " + u);
+    }
+
+    /** Background: a whole subtitle file the page fetched, as the stream's own track, or null. */
+    private VbSubs.Track pageSubFile(String lang, long durationMs) {
+        for (String[] f : pageSubFiles) {
+            if (!f[1].equals(lang)) continue;
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(f[0]).openConnection();
+                c.setConnectTimeout(10_000);
+                c.setReadTimeout(20_000);
+                c.setRequestProperty("User-Agent", Vb.UA);
+                if (f[2] != null) c.setRequestProperty("Referer", f[2]);
+                String text;
+                try {
+                    text = new String(Vb.readAll(c.getInputStream()), "UTF-8");
+                } finally {
+                    c.disconnect();
+                }
+                List<VbSubs.Cue> cues = VbSubs.parse(text);
+                // A whole film's file, not one piece of a segmented track.
+                if (cues.size() < 50) continue;
+                if (durationMs > 0 && cues.get(cues.size() - 1).end < durationMs * 0.5) continue;
+                VbSubs.Track t = new VbSubs.Track();
+                t.cues = cues;
+                t.name = "the stream's own";
+                t.own = true;
+                t.checked = true;
+                return t;
+            } catch (Exception e) {
+                Log.i(TAG, "subtitles: page file " + f[0] + ": " + e);
+            }
+        }
+        return null;
     }
 
     private void startNative(final int gen, String url, Map<String, String> headers, boolean hls) {
@@ -793,7 +923,7 @@ public class VbPlayerActivity extends Activity {
         subEn = subFa = null;
         subFilesEn = subFilesFa = null;
         subHasOwn = false;
-        subOffset = Vb.prefs().getInt("sub_off_" + subPrefKey(), 0);
+        subOffset = 0; // never adjusted by hand: only lines whose timing is known to be right are shown
         subLoading = true;
         updateButtons();
         readPageTracks(k, 0);
@@ -824,12 +954,40 @@ public class VbPlayerActivity extends Activity {
             Log.i(TAG, "subtitles: the stream has " + n + " tracks; English " + (en == null ? "no" : en.cues.size() + " lines")
                     + ", Persian " + (fa == null ? "no" : fa.cues.size() + " lines"));
             // What the stream carries can be shown at once; the rest follows when it has been found.
+            if (en == null && fa == null && !pageSubFiles.isEmpty()) {
+                final long dur = duration;
+                Vb.async(() -> new VbSubs.Track[]{pageSubFile(VbSubs.EN, dur), pageSubFile(VbSubs.FA, dur)}, (r, err) -> {
+                    if (!k.equals(subKey) || isFinishing()) return;
+                    VbSubs.Track pe = r == null ? null : r[0], pf = r == null ? null : r[1];
+                    gotOwnTracks(k, pe, pf, !nat);
+                });
+                return;
+            }
+            gotOwnTracks(k, en, fa, !nat);
+        });
+    }
+
+    /**
+     * The stream's own tracks are known. {@code sure}: an empty answer can be trusted (in native
+     * playback the page's video is held still, so its tracks may simply not have loaded).
+     */
+    private void gotOwnTracks(String k, VbSubs.Track en, VbSubs.Track fa, boolean sure) {
+        {
             subEn = en;
             subFa = fa;
             subHasOwn = en != null || fa != null;
+            if (subHasOwn || sure) Vb.serverHasSubs(serverIdx, subHasOwn);
             applySubs();
+            if (!subHasOwn) {
+                // Nothing on this stream to check a downloaded file against: show nothing rather
+                // than words that may be seconds out.
+                subLoading = false;
+                Log.i(TAG, "subtitles: this server carries none, so none can be checked");
+                applySubs();
+                return;
+            }
             readFiles(k, en, fa);
-        });
+        }
     }
 
     /** Then downloaded files for whatever the stream does not carry, measured against what it does. */
@@ -850,7 +1008,7 @@ public class VbPlayerActivity extends Activity {
                     List<VbSubs.File> files = VbSubs.list(imdb, series, se, ep, VbSubs.EN);
                     out[0] = files;
                     // No English track on the stream: an English file is right only if it fits the Persian track.
-                    if (!files.isEmpty()) en = VbSubs.pick(files, pickEn, dur, ownFa == null ? null : ownFa.cues, true, ownFa != null);
+                    if (!files.isEmpty()) en = VbSubs.pick(files, pickEn, dur, ownFa.cues, true, true);
                 } catch (Exception e) {
                     Log.i(TAG, "subtitles (en): " + e);
                 }
@@ -860,13 +1018,14 @@ public class VbPlayerActivity extends Activity {
                     List<VbSubs.File> files = VbSubs.list(imdb, series, se, ep, VbSubs.FA);
                     out[1] = files;
                     // Against the stream's English if there is one (then it must fit); else against the English file.
-                    if (!files.isEmpty()) fa = VbSubs.pick(files, pickFa, dur, en == null ? null : en.cues, en != null && en.checked, ownEn != null);
+                    // Only a file whose lines start with the stream's (fitted) English is used.
+                    if (!files.isEmpty() && en != null && en.checked) fa = VbSubs.pick(files, pickFa, dur, en.cues, true, true);
                 } catch (Exception e) {
                     Log.i(TAG, "subtitles (fa): " + e);
                 }
             }
             // No Persian that fits: translate the English, which keeps its timing line for line.
-            if (fa == null && en != null) {
+            if (fa == null && en != null && en.checked) {
                 try {
                     fa = VbSubs.translate(en);
                 } catch (Exception e) {
@@ -932,7 +1091,7 @@ public class VbPlayerActivity extends Activity {
             natTextA = (String[]) ca[1];
             natCueB = (int[][]) cb[0];
             natTextB = (String[]) cb[1];
-            natSub.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, root.getHeight() * (en && fa ? 0.039f : 0.046f));
+            natSub.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, root.getHeight() * (en && fa ? 0.039f : 0.046f) * subScale());
             placeNativeSubs();
             Vb.MAIN.removeCallbacks(subTick);
             Vb.MAIN.post(subTick);
@@ -951,7 +1110,7 @@ public class VbPlayerActivity extends Activity {
                 + "var x=at(S.A,t),y=at(S.B,t);if(ea.textContent!==x)ea.textContent=x;if(eb.textContent!==y)eb.textContent=y;},100);}"
                 + "S.A=" + a + ";S.B=" + b + ";S.off=" + subOffset + ";S.box.style.bottom='" + (subLifted ? "27vh" : "6vh") + "';"
                 // Two languages at once are four lines: a little smaller, so they cover less of the picture.
-                + "S.box.style.fontSize='" + (en && fa ? "3.9vh" : "4.6vh") + "';})()", null);
+                + "S.box.style.fontSize='" + String.format(java.util.Locale.US, "%.2fvh", (en && fa ? 3.9f : 4.6f) * subScale()) + "';})()", null);
     }
 
     /** Keep the words clear of the control band while it is up. */
@@ -973,42 +1132,26 @@ public class VbPlayerActivity extends Activity {
         applySubs();
     }
 
-    private void moveSubs(int byMs) {
-        subOffset += byMs;
-        Vb.prefs().edit().putInt("sub_off_" + subPrefKey(), subOffset).apply();
-        if (web != null && prepared && !nat) web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.off=" + subOffset + ";})()", null);
-        refreshSubPanel();
-    }
-
-    /** Take the next file of a language. The stream's own track has no other file. */
-    private void otherFile(final String lang) {
-        final boolean en = VbSubs.EN.equals(lang);
-        final List<VbSubs.File> files = en ? subFilesEn : subFilesFa;
-        final VbSubs.Track cur = en ? subEn : subFa, other = en ? subFa : subEn;
-        if (files == null || files.isEmpty() || subLoading || (cur != null && cur.own)) return;
-        if (files.size() < 2 && cur != null && !cur.machine) return;
-        final String k = subKey, pk = key();
-        final int from = ((cur == null ? -1 : cur.index) + 1) % files.size();
-        final long dur = duration;
-        // It has to fit the other language whenever that one's timing is certain.
-        final boolean must = other != null && other.checked;
-        subLoading = true;
-        refreshSubPanel();
-        Vb.async(() -> VbSubs.pick(files, from, dur, other == null ? null : other.cues, must, must), (t, err) -> {
-            if (!k.equals(subKey) || isFinishing()) return;
-            subLoading = false;
-            if (t != null) {
-                if (en) subEn = t;
-                else subFa = t;
-                Vb.prefs().edit().putInt("sub_pick_" + pk + "_" + lang, t.index).apply();
-            }
-            applySubs();
-        });
-    }
-
-    private String subTiming() {
-        if (subOffset == 0) return "Timing: as in the file";
-        return String.format(java.util.Locale.US, "Timing: words %.1f s %s", Math.abs(subOffset) / 1000f, subOffset > 0 ? "later" : "earlier");
+    /** Move to the next server not known to come without subtitles, from the same moment. */
+    private void serverWithSubs() {
+        save();
+        resumeAt = lastPos;
+        failed = false;
+        retries = 0;
+        order.clear();
+        int first = -1;
+        for (int i : Vb.serverOrder()) {
+            if (i == serverIdx) continue;
+            if (first < 0 && Vb.serverHasSubs(i) != Boolean.FALSE) first = i;
+            else order.add(i);
+        }
+        if (first < 0) {
+            if (order.isEmpty()) return;
+            first = order.remove(0);
+        }
+        serverIdx = first;
+        natBroken = false;
+        find();
     }
 
     private void refreshSubPanel() {
@@ -1018,9 +1161,9 @@ public class VbPlayerActivity extends Activity {
         else {
             sb.append("English: ").append(describe(subEn, subFilesEn));
             sb.append("\nPersian: ").append(describe(subFa, subFilesFa));
-            if (!subHasOwn) sb.append("\nThis server carries no subtitles of its own, so timing cannot be checked. Another server may.");
+            if (!subHasOwn) sb.append("\nThis server carries no subtitles of its own, so none can be timed to it.");
+            else sb.append("\nEvery line shown is timed to this stream.");
         }
-        sb.append("\n").append(subTiming());
         subInfo.setText(sb.toString());
     }
 
@@ -1052,26 +1195,38 @@ public class VbPlayerActivity extends Activity {
         }
         col.addView(modeRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 12), 0, 0));
 
-        LinearLayout timeRow = new LinearLayout(this);
-        TextView earlier = VbUi.pill(this, "Earlier  −0.5 s");
-        earlier.setOnClickListener(v -> moveSubs(-500));
-        TextView later = VbUi.pill(this, "Later  +0.5 s");
-        later.setOnClickListener(v -> moveSubs(500));
-        TextView reset = VbUi.pill(this, "Reset");
-        reset.setOnClickListener(v -> moveSubs(-subOffset));
-        timeRow.addView(earlier, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        timeRow.addView(later, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        timeRow.addView(reset);
-        col.addView(timeRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 10), 0, 0));
+        // Text size: the choice is kept and used for every film.
+        col.addView(VbUi.label(this, "Text size", 14, VbUi.DIM, false), VbUi.lp(-2, -2, 0, VbUi.dp(this, 14), 0, 0));
+        final List<TextView> sizes = new ArrayList<>();
+        LinearLayout sizeRow = new LinearLayout(this);
+        int curSize = Vb.prefs().getInt("sub_size", 1);
+        for (int i = 0; i < SUB_SIZES.length; i++) {
+            final int z = i;
+            final TextView t = VbUi.pill(this, SUB_SIZES[i]);
+            t.setSelected(i == curSize);
+            VbUi.restyle(t);
+            t.setOnClickListener(v -> {
+                Vb.prefs().edit().putInt("sub_size", z).apply();
+                applySubs();
+                for (int j = 0; j < sizes.size(); j++) {
+                    sizes.get(j).setSelected(j == z);
+                    VbUi.restyle(sizes.get(j));
+                }
+            });
+            sizes.add(t);
+            sizeRow.addView(t, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
+        }
+        col.addView(sizeRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 8), 0, 0));
 
-        LinearLayout fileRow = new LinearLayout(this);
-        TextView otherEn = VbUi.pill(this, "Another English file");
-        otherEn.setOnClickListener(v -> otherFile(VbSubs.EN));
-        TextView otherFa = VbUi.pill(this, "Another Persian file");
-        otherFa.setOnClickListener(v -> otherFile(VbSubs.FA));
-        fileRow.addView(otherEn, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        fileRow.addView(otherFa);
-        col.addView(fileRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 10), 0, 0));
+        if (!subHasOwn && prepared && !subLoading) {
+            // This stream has no subtitles to time anything by: offer a server that does.
+            TextView other = VbUi.pill(this, "Play from a server with subtitles");
+            other.setOnClickListener(v -> {
+                if (subDialog != null) subDialog.dismiss();
+                serverWithSubs();
+            });
+            col.addView(other, VbUi.lp(-2, -2, 0, VbUi.dp(this, 12), 0, 0));
+        }
 
         subInfo = VbUi.label(this, "", 14, VbUi.DIM, false);
         col.addView(subInfo, VbUi.lp(-2, -2, 0, VbUi.dp(this, 12), 0, 0));
@@ -1222,33 +1377,24 @@ public class VbPlayerActivity extends Activity {
 
     // ---------------------------------------------------------------- controls
 
-    private TextView button(String label, View.OnClickListener click) {
-        TextView t = VbUi.pill(this, label);
-        t.setOnClickListener(click);
-        buttons.addView(t, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        return t;
-    }
-
     private void updateButtons() {
-        playBtn.setText(playing() || !prepared ? "Pause" : "Play");
-        String s = speed == Math.round(speed) ? String.valueOf(Math.round(speed)) : String.valueOf(speed);
-        speedBtn.setText("Speed " + s + "×");
-        serverBtn.setText("Server: " + (serverIdx < 0 ? "…" : Vb.SERVERS.get(serverIdx).name)
-                + (nat && natHeight > 0 ? "  ·  " + natHeight + "p" : ""));
+        boolean p = playing() || !prepared;
+        playBtn.set(p ? Ctl.PAUSE : Ctl.PLAY, p ? "Pause" : "Play");
+        String sp = speed == Math.round(speed) ? String.valueOf(Math.round(speed)) : String.valueOf(speed);
+        speedBtn.setValue(sp + "×");
+        String srv = serverIdx < 0 ? "…" : Vb.SERVERS.get(serverIdx).name.replaceAll(" \\(.*\\)", "");
+        serverBtn.setValue(srv + (nat && natHeight > 0 ? "  " + natHeight + "p" : ""));
         String sub;
         if (subMode == 0) sub = "Off";
         else if (!prepared || (subLoading && subEn == null && subFa == null)) sub = "…";
-        else if (subEn == null && subFa == null) sub = "none found";
+        else if (subEn == null && subFa == null) sub = "None";
         else {
             boolean en = subMode == 1 || subMode == 3, fa = subMode == 2 || subMode == 3;
-            if (fa && subFa == null) sub = "English (no فارسی fits)";
-            else if (en && subEn == null) sub = "فارسی (no English)";
+            if (fa && subFa == null) sub = "English";
+            else if (en && subEn == null) sub = "فارسی";
             else sub = SUB_MODES[subMode];
-            if (fa && subFa != null && subFa.machine) sub += " (machine)";
-            boolean checked = (!en || subEn == null || subEn.checked) && (!fa || subFa == null || subFa.checked);
-            if (!checked) sub += " · unchecked";
         }
-        subBtn.setText("Subtitles: " + sub);
+        subBtn.setValue(sub);
     }
 
     private void applySpeed() {
@@ -1272,10 +1418,36 @@ public class VbPlayerActivity extends Activity {
     }
 
     private void showControls() {
-        overlay.setVisibility(View.VISIBLE);
-        liftSubs(true);
+        setShown(true);
+        scheduleHide();
+    }
+
+    private void setShown(boolean s) {
+        if (s == shown) return;
+        shown = s;
+        liftSubs(s);
+        overlay.animate().cancel();
+        if (s) {
+            overlay.setVisibility(View.VISIBLE);
+            overlay.animate().alpha(1f).setDuration(160).start();
+        } else {
+            if (row.contains(getCurrentFocus()) || bar.isFocused()) root.requestFocus();
+            overlay.animate().alpha(0f).setDuration(240).withEndAction(() -> {
+                if (!shown) overlay.setVisibility(View.INVISIBLE);
+            }).start();
+        }
+    }
+
+    /** Show the controls with {@code target} focused, and hide them again after a while. */
+    private void reveal(View target) {
+        setShown(true);
+        if (target != null && !target.isFocused()) target.requestFocus();
+        scheduleHide();
+    }
+
+    private void scheduleHide() {
         Vb.MAIN.removeCallbacks(hide);
-        Vb.MAIN.postDelayed(hide, 4000);
+        Vb.MAIN.postDelayed(hide, HIDE_MS);
     }
 
     private void toggle() {
@@ -1288,7 +1460,6 @@ public class VbPlayerActivity extends Activity {
             vPause();
             webPaused = true;
             save();
-            say("Paused");
         } else {
             vPlay();
             webPaused = false;
@@ -1305,12 +1476,17 @@ public class VbPlayerActivity extends Activity {
         if (seekTarget < 0) seekTarget = lastPos;
         seekTarget = Math.max(0, Math.min(duration - 3000, seekTarget + dir * step));
         long delta = seekTarget - lastPos;
-        say((delta >= 0 ? "+" : "−") + Vb.time(Math.abs(delta)) + "   →   " + Vb.time(seekTarget));
+        bar.setBubble(Vb.time(seekTarget) + "   " + (delta >= 0 ? "+" : "−") + Vb.time(Math.abs(delta)));
         now.setText(Vb.time(seekTarget));
         bar.set(seekTarget / (float) duration, webBuffered / (float) duration);
-        showControls();
+        Vb.MAIN.removeCallbacks(hide);
         Vb.MAIN.removeCallbacks(commitSeek);
-        Vb.MAIN.postDelayed(commitSeek, 450);
+        Vb.MAIN.postDelayed(commitSeek, 650);
+    }
+
+    private void commitSeekNow() {
+        Vb.MAIN.removeCallbacks(commitSeek);
+        commitSeek();
     }
 
     private void commitSeek() {
@@ -1318,8 +1494,8 @@ public class VbPlayerActivity extends Activity {
         vSeek(seekTarget);
         lastPos = webPos = seekTarget;
         seekTarget = -1;
-        center.setVisibility(View.GONE);
-        Vb.MAIN.postDelayed(hide, 4000);
+        bar.setBubble(null);
+        scheduleHide();
     }
 
     private void pickServer() {
@@ -1369,71 +1545,37 @@ public class VbPlayerActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
-        // Any key keeps the controls up a little longer.
-        if (e.getAction() == KeyEvent.ACTION_DOWN && overlay != null && overlay.getVisibility() == View.VISIBLE) {
-            Vb.MAIN.removeCallbacks(hide);
-            Vb.MAIN.postDelayed(hide, 5000);
+        int code = e.getKeyCode();
+        if (!ours(code)) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && shown && code != KeyEvent.KEYCODE_BACK) scheduleHide();
+            return super.dispatchKeyEvent(e);
         }
-        return super.dispatchKeyEvent(e);
-    }
-
-    @Override
-    public void onBackPressed() {
-        if (buttons != null && buttons.hasFocus()) {
-            root.requestFocus(); // first Back leaves the button row, the next one leaves the player
-            return;
-        }
-        super.onBackPressed();
-    }
-
-    @Override
-    public boolean onKeyDown(int code, KeyEvent e) {
-        if (buttons != null && buttons.hasFocus()) {
-            // In the button row Left/Right move between buttons (default focus handling) and OK
-            // presses the focused one; only Up and Down mean something here.
-            if (code == KeyEvent.KEYCODE_DPAD_UP) {
-                root.requestFocus();
-                return true;
-            }
-            if (code == KeyEvent.KEYCODE_DPAD_DOWN) return true;
-            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                // Move along the row and stop at its ends, so focus can never drop out into seeking.
-                View cur = buttons.getFocusedChild();
-                View next = cur == null ? null
-                        : cur.focusSearch(code == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT);
-                if (next != null && next.getParent() == buttons) next.requestFocus();
-                return true;
-            }
-            return super.onKeyDown(code, e);
-        }
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+        int rep = e.getRepeatCount();
+        boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
         switch (code) {
-            case KeyEvent.KEYCODE_DPAD_CENTER:
-            case KeyEvent.KEYCODE_ENTER:
-            case KeyEvent.KEYCODE_NUMPAD_ENTER:
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
             case KeyEvent.KEYCODE_SPACE:
-                if (e.getRepeatCount() == 0) toggle();
+                if (rep == 0) {
+                    toggle();
+                    if (!playing()) reveal(playBtn);
+                }
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY:
-                if (prepared && !playing()) toggle();
+                if (playing() || failed) return true;
+                toggle();
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PAUSE:
-                if (playing()) toggle();
+                if (playing()) {
+                    toggle();
+                    reveal(playBtn);
+                }
                 return true;
-            case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_MEDIA_REWIND:
-                nudge(-1, e.getRepeatCount());
-                return true;
-            case KeyEvent.KEYCODE_DPAD_RIGHT:
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                nudge(1, e.getRepeatCount());
-                return true;
-            case KeyEvent.KEYCODE_DPAD_UP:
-                showControls();
-                return true;
-            case KeyEvent.KEYCODE_DPAD_DOWN:
-                showControls();
-                playBtn.requestFocus();
+                reveal(bar);
+                nudge(code == KeyEvent.KEYCODE_MEDIA_REWIND ? -1 : 1, rep);
                 return true;
             case KeyEvent.KEYCODE_MEDIA_NEXT:
                 jump(1);
@@ -1441,19 +1583,129 @@ public class VbPlayerActivity extends Activity {
             case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
                 jump(-1);
                 return true;
+        }
+        if (failed && !row.contains(getCurrentFocus())) {
+            // Nothing plays: OK tries again; Down reaches the buttons (another server).
+            if (ok && rep == 0) toggle();
+            else if (code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_DPAD_UP) reveal(serverBtn);
+            return true;
+        }
+        if (!shown) {
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                reveal(bar);
+                nudge(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1, rep);
+            } else if (ok) {
+                if (rep == 0) {
+                    toggle();
+                    reveal(playBtn);
+                }
+            } else {
+                reveal(playBtn);
+            }
+            return true;
+        }
+        if (seekTarget < 0) scheduleHide();
+        View f = getCurrentFocus();
+        if (f == bar) {
+            switch (code) {
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    nudge(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1, rep);
+                    break;
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                    if (seekTarget >= 0) commitSeekNow();
+                    playBtn.requestFocus();
+                    break;
+                case KeyEvent.KEYCODE_DPAD_UP:
+                    // Up from the seek bar: nothing more above it, so the controls go and only the
+                    // film is left on screen (as after a while without a key).
+                    if (seekTarget >= 0) commitSeekNow();
+                    if (rep == 0 && !failed && prepared) setShown(false);
+                    break;
+                default:
+                    if (ok && rep == 0) bar.performClick();
+            }
+            return true;
+        }
+        int i = row.indexOf(f);
+        if (i < 0) {
+            playBtn.requestFocus();
+            return true;
+        }
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                if (i > 0) row.get(i - 1).requestFocus();
+                break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (i + 1 < row.size()) row.get(i + 1).requestFocus();
+                break;
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (prepared && duration > 0) bar.requestFocus();
+                break;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                break;
             default:
-                return super.onKeyDown(code, e);
+                // ±10 s may be held down; the other buttons act once per press.
+                if (ok && (rep == 0 || f instanceof Ctl && ((Ctl) f).repeats())) f.performClick();
+        }
+        return true;
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (shown && !failed && prepared) {
+            if (seekTarget >= 0) commitSeekNow();
+            setShown(false); // first Back hides the controls, the next one leaves the player
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    /** The keys the player handles itself; everything else (Back, volume, Home) goes on as usual. */
+    private static boolean ours(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_DPAD_CENTER:
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_UP:
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+            case KeyEvent.KEYCODE_SPACE:
+                return true;
+            default:
+                return false;
         }
     }
 
-    /** Progress track: buffered part behind the played part. */
+    /** Seek bar: buffered part behind the played part, a thumb, and the seek target above it. */
     private static final class Bar extends View {
+        static final int HEIGHT = 40;            // dp; the bubble is drawn above it, outside (no clipping)
+        static final int TRACK_FROM_BOTTOM = 18; // dp from the bottom edge to the track's centre
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF r = new RectF();
-        private float played, loaded;
+        private final Rect tb = new Rect();
+        private final float density;
+        float played, loaded;
+        private String bubble, idle;
+        private final Path arrow = new Path();
 
         Bar(Context c) {
             super(c);
+            density = c.getResources().getDisplayMetrics().density;
+            setFocusable(true);
+            setClickable(true);
+            text.setTextSize(16 * c.getResources().getDisplayMetrics().scaledDensity);
+            text.setTypeface(VbUi.font(null, true));
+            text.setTextAlign(Paint.Align.CENTER);
         }
 
         void set(float p, float b) {
@@ -1462,20 +1714,302 @@ public class VbPlayerActivity extends Activity {
             invalidate();
         }
 
+        /** Shown over the thumb while the bar has focus and no seek is pending: the time there. */
+        void setIdle(String s) {
+            if (s.equals(idle)) return;
+            idle = s;
+            if (isFocused()) invalidate();
+        }
+
+        void setBubble(String s) {
+            bubble = s;
+            invalidate();
+        }
+
+        @Override
+        protected void onFocusChanged(boolean f, int dir, Rect prev) {
+            super.onFocusChanged(f, dir, prev);
+            invalidate();
+        }
+
         @Override
         protected void onDraw(Canvas c) {
-            float h = getHeight(), w = getWidth(), t = h * 0.22f, cy = h / 2f;
-            r.set(0, cy - t / 2, w, cy + t / 2);
-            paint.setColor(0xFF3A3A42);
+            boolean focus = isFocused();
+            float w = getWidth(), h = getHeight();
+            float cy = h - TRACK_FROM_BOTTOM * density;
+            float t = (focus ? 6 : 4) * density;
+            float knob = (focus ? 10 : 0) * density;
+            float pad = 13 * density; // so the knob never gets clipped at the ends
+            float x0 = pad, x1 = w - pad, span = x1 - x0;
+            r.set(x0, cy - t / 2, x1, cy + t / 2);
+            paint.setColor(focus ? 0x55FFFFFF : 0x33FFFFFF);
             c.drawRoundRect(r, t, t, paint);
-            r.right = w * Math.max(loaded, played);
-            paint.setColor(0xFF77777F);
+            r.right = x0 + span * Math.max(loaded, played);
+            paint.setColor(focus ? 0x99FFFFFF : 0x66FFFFFF);
             c.drawRoundRect(r, t, t, paint);
-            r.right = w * played;
+            r.right = x0 + span * played;
             paint.setColor(VbUi.ACCENT);
             c.drawRoundRect(r, t, t, paint);
+            float kx = x0 + span * played;
+            if (!focus) {
+                paint.setColor(Color.WHITE);
+                c.drawCircle(kx, cy, 6 * density, paint);
+                return;
+            }
             paint.setColor(Color.WHITE);
-            c.drawCircle(Math.max(h / 3, Math.min(w - h / 3, w * played)), cy, h / 3, paint);
+            c.drawCircle(kx, cy, knob, paint);
+            String label = bubble != null ? bubble : idle;
+            if (label == null) return;
+            // A white tag over the thumb with an arrow on each side: Left/Right move it.
+            text.getTextBounds(label, 0, label.length(), tb);
+            float aw = 14 * density;
+            float bw = tb.width() + 28 * density + 2 * aw, bh = 32 * density;
+            float bx = Math.max(0, Math.min(w - bw, kx - bw / 2));
+            float by = cy - knob - 10 * density - bh;
+            r.set(bx, by, bx + bw, by + bh);
+            paint.setColor(0xF2FFFFFF);
+            c.drawRoundRect(r, bh / 2, bh / 2, paint);
+            text.setColor(0xFF05080E);
+            c.drawText(label, r.centerX(), r.centerY() - tb.exactCenterY(), text);
+            paint.setColor(0x9905080E);
+            float my = r.centerY(), ah = 4.5f * density;
+            arrow.reset(); // left
+            arrow.moveTo(r.left + 9 * density, my);
+            arrow.lineTo(r.left + 9 * density + ah, my - ah);
+            arrow.lineTo(r.left + 9 * density + ah, my + ah);
+            arrow.close();
+            arrow.moveTo(r.right - 9 * density, my); // right
+            arrow.lineTo(r.right - 9 * density - ah, my - ah);
+            arrow.lineTo(r.right - 9 * density - ah, my + ah);
+            arrow.close();
+            c.drawPath(arrow, paint);
+        }
+    }
+
+    /** A round icon button with its name under it; white and larger while focused. */
+    private static final class Ctl extends View {
+        static final int PLAY = 0, PAUSE = 1, BACK10 = 2, FWD10 = 3, PREV = 4, NEXT = 5, TEXT = 6;
+        /** The tallest button (play) and how much a focused button grows: the row is sized for both. */
+        private static final float MAX_DP = 60, GROW = 1.08f;
+        private final Paint value = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private String val = "";
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF r = new RectF();
+        private final float density, size;
+        private int kind;
+        private String name;
+
+        Ctl(Context c, int kind, String name, int sizeDp) {
+            super(c);
+            density = c.getResources().getDisplayMetrics().density;
+            size = sizeDp * density;
+            this.kind = kind;
+            this.name = name;
+            setFocusable(true);
+            setClickable(true);
+            text.setTextSize(13 * c.getResources().getDisplayMetrics().scaledDensity);
+            text.setTextAlign(Paint.Align.CENTER);
+            value.setTextSize(17 * c.getResources().getDisplayMetrics().scaledDensity);
+            value.setTextAlign(Paint.Align.CENTER);
+            value.setTypeface(VbUi.font(null, true));
+            setContentDescription(name);
+        }
+
+        /** The text shown inside a TEXT button ("۱×", "۱۰۸۰p"). */
+        void setValue(String v) {
+            if (v.equals(val)) return;
+            val = v;
+            setContentDescription(name + " " + v);
+            requestLayout();
+            invalidate();
+        }
+
+        /** Width of a TEXT button's capsule: at least a circle, wider for longer values. */
+        private float capsule() {
+            return Math.max(size, value.measureText(val) + 30 * density);
+        }
+
+        boolean repeats() {
+            return kind == BACK10 || kind == FWD10;
+        }
+
+        void set(int k, String n) {
+            if (k == kind && n.equals(name)) return;
+            kind = k;
+            name = n;
+            setContentDescription(n);
+            invalidate();
+        }
+
+        /** Height of the shape area: the largest button grown on focus, plus a margin, so nothing is cut. */
+        private float shapeArea() {
+            return MAX_DP * density * GROW + 10 * density;
+        }
+
+        @Override
+        protected void onMeasure(int ws, int hs) {
+            int w;
+            if (kind == TEXT) {
+                w = Math.round(Math.max(capsule() * GROW + 16 * density, text.measureText(name) + 20 * density));
+            } else {
+                w = MeasureSpec.getSize(ws);
+                if (MeasureSpec.getMode(ws) == MeasureSpec.UNSPECIFIED) w = Math.round(size * 1.6f);
+            }
+            setMeasuredDimension(w, Math.round(shapeArea() + 22 * density));
+        }
+
+        @Override
+        protected void onFocusChanged(boolean f, int dir, Rect prev) {
+            super.onFocusChanged(f, dir, prev);
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            boolean focus = isFocused();
+            float w = getWidth();
+            float top = shapeArea();                    // every button's centre is on the same line
+            float g = focus ? GROW : 1f;
+            float rad = size / 2 * g;
+            float cx = w / 2, cy = top / 2;
+            boolean main = kind == PLAY || kind == PAUSE; // always a white disc
+            int ink = focus || main ? 0xFF05080E : Color.WHITE;
+            // Idle: the icon alone (a text button: a hairline capsule); focused: a solid white shape.
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(focus ? Color.WHITE : main ? 0xF2FFFFFF : 0x00FFFFFF);
+            if (kind == TEXT) {
+                float hw = capsule() * g / 2;
+                r.set(cx - hw, cy - rad, cx + hw, cy + rad);
+                c.drawRoundRect(r, rad, rad, paint);
+                if (!focus) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(density);
+                    paint.setColor(0x59FFFFFF);
+                    c.drawRoundRect(r, rad, rad, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+                value.setColor(ink);
+                Paint.FontMetrics fm = value.getFontMetrics();
+                c.drawText(val, cx, cy - (fm.ascent + fm.descent) / 2, value);
+            } else {
+                c.drawCircle(cx, cy, rad, paint);
+                if (focus && main) { // play has no other way to show focus: an accent ring
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(3 * density);
+                    paint.setColor(VbUi.ACCENT);
+                    c.drawCircle(cx, cy, rad + 4 * density, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+                drawIcon(c, cx, cy, rad * (main ? 0.95f : 1.1f), ink);
+            }
+            if (!focus) return; // only the focused button says what it is
+            text.setColor(Color.WHITE);
+            text.setTypeface(VbUi.font(null, true));
+            c.drawText(name, cx, top + 16 * density, text);
+        }
+
+        /** Icons on a 24-unit grid centred on (cx, cy); {@code s} is the button radius. */
+        private void drawIcon(Canvas c, float cx, float cy, float s, int ink) {
+            float u = s / 12f * 0.9f;
+            float ox = cx - 12 * u, oy = cy - 12 * u;
+            paint.setColor(ink);
+            paint.setStyle(Paint.Style.FILL);
+            path.reset();
+            switch (kind) {
+                case PLAY:
+                    path.moveTo(ox + 8.5f * u, oy + 5 * u);
+                    path.lineTo(ox + 19 * u, oy + 12 * u);
+                    path.lineTo(ox + 8.5f * u, oy + 19 * u);
+                    path.close();
+                    c.drawPath(path, paint);
+                    break;
+                case PAUSE:
+                    r.set(ox + 6.5f * u, oy + 5 * u, ox + 10 * u, oy + 19 * u);
+                    c.drawRoundRect(r, u, u, paint);
+                    r.set(ox + 14 * u, oy + 5 * u, ox + 17.5f * u, oy + 19 * u);
+                    c.drawRoundRect(r, u, u, paint);
+                    break;
+                case PREV:
+                case NEXT: {
+                    boolean next = kind == NEXT;
+                    float d = next ? 1 : -1;
+                    // a triangle pointing the way, and a bar at its tip
+                    path.moveTo(cx - d * 5.5f * u, cy - 6.5f * u);
+                    path.lineTo(cx + d * 4 * u, cy);
+                    path.lineTo(cx - d * 5.5f * u, cy + 6.5f * u);
+                    path.close();
+                    c.drawPath(path, paint);
+                    float bx = cx + d * 5.5f * u;
+                    r.set(Math.min(bx, bx + d * 2.4f * u), cy - 6.5f * u, Math.max(bx, bx + d * 2.4f * u), cy + 6.5f * u);
+                    c.drawRoundRect(r, 0.8f * u, 0.8f * u, paint);
+                    break;
+                }
+                case BACK10:
+                case FWD10: {
+                    boolean fwd = kind == FWD10;
+                    float rr = 8 * u;
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(1.9f * u);
+                    paint.setStrokeCap(Paint.Cap.ROUND);
+                    r.set(cx - rr, cy - rr, cx + rr, cy + rr);
+                    // an open circle, gap at the top, with an arrow head showing the direction
+                    if (fwd) c.drawArc(r, -60, 300, false, paint);
+                    else c.drawArc(r, -120, -300, false, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                    double a = Math.toRadians(fwd ? -60 : -120);
+                    float ax = cx + (float) Math.cos(a) * rr, ay = cy + (float) Math.sin(a) * rr;
+                    float dx = fwd ? 1 : -1;
+                    path.moveTo(ax + dx * 3.2f * u, ay - 0.2f * u);
+                    path.lineTo(ax - dx * 2.4f * u, ay - 3.4f * u);
+                    path.lineTo(ax - dx * 1.4f * u, ay + 2.8f * u);
+                    path.close();
+                    c.drawPath(path, paint);
+                    Paint.Style keep = paint.getStyle();
+                    float ts = text.getTextSize();
+                    Typeface tf = text.getTypeface();
+                    int tc = text.getColor();
+                    text.setTextSize(6.8f * u);
+                    text.setTypeface(VbUi.font(null, true));
+                    text.setColor(ink);
+                    c.drawText("10", cx, cy + 2.4f * u, text);
+                    text.setTextSize(ts);
+                    text.setTypeface(tf);
+                    text.setColor(tc);
+                    paint.setStyle(keep);
+                    break;
+                }
+            }
+            paint.setStyle(Paint.Style.FILL);
+        }
+    }
+
+    /** Loading indicator: a turning arc over a faint ring, drawn only while visible. */
+    private static final class Ring extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF r = new RectF();
+
+        Ring(Context c) {
+            super(c);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStrokeWidth(5 * c.getResources().getDisplayMetrics().density);
+            setVisibility(GONE);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float sw = paint.getStrokeWidth();
+            r.set(sw, sw, getWidth() - sw, getHeight() - sw);
+            paint.setColor(0x33FFFFFF);
+            c.drawOval(r, paint);
+            long t = SystemClock.uptimeMillis();
+            float start = (t % 1000) * 0.36f;
+            float sweep = 60 + 200 * (float) Math.abs(Math.sin(t / 700.0));
+            paint.setColor(Color.WHITE);
+            c.drawArc(r, start, sweep, false, paint);
+            if (getVisibility() == VISIBLE) postInvalidateOnAnimation();
         }
     }
 }

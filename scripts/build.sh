@@ -58,7 +58,7 @@ echo "Compiling resources with aapt2..."
 "$BT/aapt2" compile --dir app/res -o "$OUT/res.zip"
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" \
   --manifest app/AndroidManifest.xml --min-sdk-version 24 --target-sdk-version 34 \
-  --version-code "${VC:-1}" --version-name "${VN:-dev}" "$OUT/res.zip"
+  --version-code "${VC:-1}" --version-name "${VN:-dev}" -A app/assets "$OUT/res.zip"
 
 echo "Packaging APK..."
 (cd "$OUT/dex" && zip -q -j ../unsigned.apk classes*.dex)

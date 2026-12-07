@@ -189,7 +189,7 @@ public class VbBrowseActivity extends Activity {
         FrameLayout page = new FrameLayout(this);
         backdrop = new ImageView(this);
         backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        backdrop.setColorFilter(0xB30B0B0D);
+        backdrop.setColorFilter(0xB805080E);
         backdrop.setAlpha(0f);
         page.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
         page.addView(root, new FrameLayout.LayoutParams(-1, -1));
@@ -223,7 +223,7 @@ public class VbBrowseActivity extends Activity {
     private void styleSearchBox() {
         boolean f = searchBox.isFocused();
         searchBox.setBackground(VbUi.round(VbUi.PANEL, VbUi.dp(this, 10), VbUi.dp(this, f ? 3 : 1),
-                f ? Color.WHITE : 0xFF3A3A42));
+                f ? Color.WHITE : 0x5538BDF8));
     }
 
     // ---------------------------------------------------------------- tabs
@@ -437,7 +437,7 @@ public class VbBrowseActivity extends Activity {
                 genreRow.addView(chip, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
             }
             View gapView = new View(this);
-            gapView.setBackgroundColor(0xFF34343C);
+            gapView.setBackgroundColor(VbUi.LINE);
             genreRow.addView(gapView, VbUi.lp(VbUi.dp(this, 1), VbUi.dp(this, 22), VbUi.dp(this, 6), 0, VbUi.dp(this, 14), 0));
             if (list == null) {
                 status.setText("Could not load the genres.\n" + reason(err));

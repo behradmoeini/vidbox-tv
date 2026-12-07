@@ -603,6 +603,19 @@ public final class Vb {
         return prefs.getInt("srv_fail_" + name, 0);
     }
 
+    /** Remember whether a server's stream carried subtitles of its own (the only ones whose timing can be checked). */
+    public static void serverHasSubs(int index, boolean has) {
+        if (prefs == null || index < 0) return;
+        prefs.edit().putInt("srv_subs_" + SERVERS.get(index).name, has ? 1 : 0).apply();
+    }
+
+    /** True, false, or null if not known yet. */
+    public static Boolean serverHasSubs(int index) {
+        if (prefs == null) return null;
+        int v = prefs.getInt("srv_subs_" + SERVERS.get(index).name, -1);
+        return v < 0 ? null : v == 1;
+    }
+
     /**
      * The servers in the order to try them now: the pinned one first if there is one, then those
      * that have not been failing, quickest to start first; ones never tried keep their list order
@@ -613,11 +626,14 @@ public final class Vb {
         for (int i = 0; i < SERVERS.size(); i++) out.add(i);
         if (prefs == null) return out;
         final int pin = pinnedServer();
+        final boolean subsWanted = prefs.getInt("sub_mode", 2) != 0;
         final long[] rank = new long[out.size()];
         for (int i = 0; i < rank.length; i++) {
             String n = SERVERS.get(i).name;
             long ms = prefs.getLong("srv_ms_" + n, 0);
-            rank[i] = i == pin ? -1 : recentFails(n) * 1_000_000L + (ms > 0 ? Math.min(ms, 90_000) : 100_000 + i);
+            // With subtitles on, a server known to carry none comes after the others that work.
+            long noSubs = subsWanted && prefs.getInt("srv_subs_" + n, -1) == 0 ? 150_000 : 0;
+            rank[i] = i == pin ? -1 : recentFails(n) * 1_000_000L + noSubs + (ms > 0 ? Math.min(ms, 90_000) : 100_000 + i);
         }
         Collections.sort(out, (a, b) -> Long.compare(rank[a], rank[b]));
         return out;

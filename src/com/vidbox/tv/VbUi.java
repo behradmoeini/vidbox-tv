@@ -32,11 +32,13 @@ import java.util.concurrent.Executors;
  * chip is too weak for.
  */
 final class VbUi {
-    static final int BG = 0xFF0B0B0D;
-    static final int PANEL = 0xFF1A1A1F;
-    static final int ACCENT = 0xFFFFB224;
-    static final int TEXT = 0xFFF5F5F4;
-    static final int DIM = 0xFF9A9AA3;
+    // The same colours and font as «شبکه نمایش خانگی» (Hengam): deep navy, slate, sky blue, Vazirmatn.
+    static final int BG = 0xFF05080E;
+    static final int PANEL = 0xFF111827;
+    static final int ACCENT = 0xFF38BDF8;
+    static final int TEXT = 0xFFF1F5F9;
+    static final int DIM = 0xFF94A3B8;
+    static final int LINE = 0xFF1E293B; // hairlines and idle fills
 
     private VbUi() {}
 
@@ -44,12 +46,29 @@ final class VbUi {
         return Math.round(v * c.getResources().getDisplayMetrics().density);
     }
 
+    private static Typeface regular, bold;
+
+    /** Vazirmatn (assets/fonts, SIL OFL), regular or bold; the system font if it cannot be read. */
+    static Typeface font(Context c, boolean isBold) {
+        if (regular == null && c != null) {
+            try {
+                regular = Typeface.createFromAsset(c.getAssets(), "fonts/Vazirmatn-Regular.ttf");
+                bold = Typeface.createFromAsset(c.getAssets(), "fonts/Vazirmatn-Bold.ttf");
+            } catch (RuntimeException e) {
+                regular = Typeface.DEFAULT;
+                bold = Typeface.DEFAULT_BOLD;
+            }
+        }
+        if (regular == null) return isBold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT;
+        return isBold ? bold : regular;
+    }
+
     static TextView label(Context c, String s, float sp, int color, boolean bold) {
         TextView t = new TextView(c);
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
-        if (bold) t.setTypeface(t.getTypeface(), Typeface.BOLD);
+        t.setTypeface(font(c, bold));
         return t;
     }
 
@@ -96,10 +115,10 @@ final class VbUi {
             t.setBackground(round(Color.WHITE, r, 0, 0));
             t.setTextColor(BG);
         } else if (t.isSelected()) {
-            t.setBackground(round(0xFF33260A, r, dp(t.getContext(), 1), ACCENT));
+            t.setBackground(round(0x3338BDF8, r, dp(t.getContext(), 1), ACCENT));
             t.setTextColor(ACCENT);
         } else {
-            t.setBackground(round(0xFF1F1F25, r, 0, 0));
+            t.setBackground(round(0x14FFFFFF, r, 0, 0));
             t.setTextColor(TEXT);
         }
     }

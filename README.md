@@ -44,8 +44,9 @@ if you finished it. A film shows a row of similar films.
 
 ### Focus and the remote
 
-Focus looks the same everywhere: a button turns white with dark text; a poster card gets a white
-ring, grows slightly, and its title turns white and scrolls if it is too long to fit.
+The look is «شبکه نمایش خانگی»'s: deep navy, slate text, sky-blue accent, the Vazirmatn font
+(`app/assets/fonts`). A button turns white with dark text when focused; a poster card gets a
+white ring, grows slightly, and its title turns white and scrolls if it is too long to fit.
 
 Behind the browse page is the focused title's picture as a soft, dark wash of its colours. The
 TV's graphics chip is weak, so this is one tiny image stretched over the screen (which blurs it
@@ -54,9 +55,10 @@ Moving around Home with it measured 19 ms a frame at the median and 24 ms at the
 
 - Up from the first row or the top of a grid reaches the tabs.
 - Back from a page goes to its tab; Back on a tab goes to Home; Back on the Home tab leaves the app.
-- In the player: Left/Right seek (faster while held), OK pauses and plays. Down opens the button
-  row (previous episode, −10 s, play/pause, +10 s, next episode, speed, server); Up or Back leaves
-  it; Back again leaves the player.
+- In the player (the same controls as «شبکه نمایش خانگی»: a floating bar with round buttons):
+  Left/Right seek straight away (faster while held), OK pauses. With the bar up, Left/Right move
+  along the buttons (previous episode, −10 s, play/pause, +10 s, next episode, then subtitles,
+  speed, server), Up reaches the seek line, Back hides the bar, and Back again leaves the player.
 
 ## How playing works
 
@@ -97,11 +99,15 @@ has sixteen languages; English, no Persian). So:
   measures; a file that does not fit is skipped. If none fits, the English track is translated by
   machine, line for line, so it keeps the stream's timing exactly; the button then says
   “(machine)”. A translation is kept on disk, so a film is translated once.
-- Only when a server carries no track at all is a downloaded file shown without that check, and
-  the button says “unchecked”.
+- A server whose stream carries no track has nothing to time a file by, so nothing is shown;
+  the app remembers which servers carry subtitles and, while subtitles are on, tries those first.
+  The panel offers “Play from a server with subtitles”, which continues from the same moment.
+  Subtitle files the page itself fetches (`.vtt` / `.srt` named for English or Persian) count as
+  the stream's own, so they are found even while ExoPlayer plays and the page's video is held still.
 
-The Subtitles button opens a panel in the corner: Off / English / فارسی / both, what is being
-shown and why, another file, and a timing nudge for the unchecked case. Lines that only describe a
+There is no timing nudge: every line on screen is timed to the stream being played. The
+Subtitles button opens a panel in the corner: Off / English / فارسی / both, text size (Small to
+Extra large, kept for every film), and what is being shown and why. Lines that only describe a
 sound are left out.
 
 To check timing on a device, play with `--es probe 0c`: the log then has a `SUB` line every second
