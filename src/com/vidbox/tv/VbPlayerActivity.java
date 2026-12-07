@@ -222,6 +222,9 @@ public class VbPlayerActivity extends Activity {
         webHolder.setDescendantFocusability(FrameLayout.FOCUS_BLOCK_DESCENDANTS);
         root.addView(webHolder, new FrameLayout.LayoutParams(-1, -1));
         surface = new SurfaceView(this);
+        // Above any other video surface of this window: the hidden page's WebView draws through a
+        // layer of its own ("Webview Overlay") that otherwise covers this picture with black.
+        surface.setZOrderMediaOverlay(true);
         surface.setVisibility(View.GONE);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         natSub = new TextView(this);
@@ -815,6 +818,9 @@ public class VbPlayerActivity extends Activity {
         Log.i(TAG, "playing natively after " + took + " ms on " + Vb.SERVERS.get(serverIdx).name);
         if (probe == null) Vb.serverResult(serverIdx, true, took);
         js("v.muted=true;v.pause();");
+        // The page is only needed for its subtitles now; hidden, its own layer stops covering the
+        // picture. It keeps running (scripts, tracks), it is just not drawn.
+        webHolder.setVisibility(View.INVISIBLE);
         exo.setPlayWhenReady(true);
         cover.setVisibility(View.VISIBLE); // the page stays hidden underneath
         surface.bringToFront();
@@ -831,6 +837,7 @@ public class VbPlayerActivity extends Activity {
 
     private void releaseNative() {
         nat = false;
+        if (webHolder != null) webHolder.setVisibility(View.VISIBLE);
         natHeight = 0;
         if (exo != null) {
             try {
