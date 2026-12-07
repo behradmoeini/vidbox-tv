@@ -115,7 +115,8 @@ with the film's clock and the text on screen, to compare with the stream's cue t
 
 ### Choosing the server
 
-Which servers work changes from hour to hour, so the list in `Vb.SERVERS` is not ranked by hand.
+`Vb.SERVERS` holds the 35 servers movies7to.net lists, in its order (VidEasy first, the default).
+Which servers work changes from hour to hour, so that order is only where they start.
 The app remembers for each server whether it last produced a film and how long it took
 (`Vb.serverResult`), and tries them in that order (`Vb.serverOrder`): servers that have not been
 failing first, then those that gave 1080p or more (a server seen at 720p or less is moved down;
