@@ -396,9 +396,19 @@ final class VbSubs {
         if (t != null) {
             for (Cue c : t.cues) {
                 if (SOUND.matcher(c.text).matches()) continue;
-                arr.put(new JSONArray().put((int) (c.start * t.scale) + t.shift).put((int) (c.end * t.scale) + t.shift).put(c.text));
+                arr.put(new JSONArray().put((int) (c.start * t.scale) + t.shift).put((int) (c.end * t.scale) + t.shift).put(persian(c.text)));
             }
         }
         return arr.toString();
+    }
+
+    /**
+     * Many Persian subtitle files are typed on an Arabic keyboard: their ye (\u064A, \u0649) shows
+     * two dots under it and their kaf (\u0643) has the Arabic shape. Use the Persian letters.
+     * Only these letters change, so English text is left as it is.
+     */
+    static String persian(String s) {
+        if (s == null) return null;
+        return s.replace('\u064A', '\u06CC').replace('\u0649', '\u06CC').replace('\u0643', '\u06A9');
     }
 }
