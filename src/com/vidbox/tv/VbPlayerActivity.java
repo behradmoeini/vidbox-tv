@@ -499,7 +499,9 @@ public class VbPlayerActivity extends Activity {
                 // The page may only move within its own site; anything else is an advert taking over.
                 if (!req.isForMainFrame()) return false;
                 String h = req.getUrl().getHost();
-                boolean same = h != null && pageHost != null && (h.equals(pageHost) || h.endsWith("." + root(pageHost)) || h.equals(root(pageHost)));
+                boolean same = h != null && pageHost != null && (h.equals(pageHost) || h.endsWith("." + root(pageHost)) || h.equals(root(pageHost))
+                        // the same site under another ending (videasy.net -> videasy.to)
+                        || name(h).equals(name(pageHost)));
                 if (!same) Log.i(TAG, "blocked navigation to " + h);
                 return !same;
             }
@@ -1343,6 +1345,13 @@ public class VbPlayerActivity extends Activity {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** "player.videasy.net" -> "videasy": a site's name without its ending. */
+    private static String name(String host) {
+        String r = root(host);
+        int dot = r.indexOf('.');
+        return dot < 0 ? r : r.substring(0, dot);
     }
 
     /** "embed.example.co" -> "example.co" (good enough to keep a site's own sub-domains together). */

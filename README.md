@@ -116,7 +116,9 @@ with the film's clock and the text on screen, to compare with the stream's cue t
 ### Choosing the server
 
 `Vb.SERVERS` holds the 35 servers movies7to.net lists, in its order (VidEasy first), then the
-seven the app had before that the site does not list. That order is only where they start: the app
+seven the app had before that the site does not list, then sixteen players from the owner's
+list of sites (VidSrc.sh, Viduki 1–4, Vidly, VidJoy, AnyEmbed, 123Embed, Vumeto, VidSrc.rip,
+VidSrc.nl, and mirrors of VidFast, VidRock and Vidrift). That order is only where they start: the app
 measures each server while it plays and ranks them (`Vb.serverPenalty`) by, in this order of weight,
 
 1. **smooth playback**: the share of watching time spent stuck loading (not counting the moments
