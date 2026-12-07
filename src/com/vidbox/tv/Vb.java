@@ -603,6 +603,24 @@ public final class Vb {
         return prefs.getInt("srv_fail_" + name, 0);
     }
 
+    /** Remember the picture height a server's stream played at (the best seen in the last two weeks). */
+    public static void serverQuality(int index, int height) {
+        if (prefs == null || index < 0 || height <= 0) return;
+        String n = SERVERS.get(index).name;
+        boolean fresh = System.currentTimeMillis() - prefs.getLong("srv_hat_" + n, 0) < 14L * 24 * 3600_000L;
+        int old = fresh ? prefs.getInt("srv_h_" + n, 0) : 0;
+        if (height >= old) prefs.edit().putInt("srv_h_" + n, height).putLong("srv_hat_" + n, System.currentTimeMillis()).apply();
+    }
+
+    /** How far down the list a server's picture puts it: none for 1080p and up, more the smaller it is. */
+    private static long qualityPenalty(String name) {
+        int h = prefs.getInt("srv_h_" + name, 0);
+        if (h == 0) return 0; // not known: speed alone decides
+        if (h >= 1000) return 0;
+        if (h >= 700) return 80_000;
+        return 140_000;
+    }
+
     /** Remember whether a server's stream carried subtitles of its own (the only ones whose timing can be checked). */
     public static void serverHasSubs(int index, boolean has) {
         if (prefs == null || index < 0) return;
@@ -618,7 +636,7 @@ public final class Vb {
 
     /**
      * The servers in the order to try them now: the pinned one first if there is one, then those
-     * that have not been failing, quickest to start first; ones never tried keep their list order
+     * that have not been failing, sharpest picture (1080p and up) and then quickest to start first; ones never tried keep their list order
      * after the proven ones.
      */
     public static List<Integer> serverOrder() {
@@ -633,7 +651,9 @@ public final class Vb {
             long ms = prefs.getLong("srv_ms_" + n, 0);
             // With subtitles on, a server known to carry none comes after the others that work.
             long noSubs = subsWanted && prefs.getInt("srv_subs_" + n, -1) == 0 ? 150_000 : 0;
-            rank[i] = i == pin ? -1 : recentFails(n) * 1_000_000L + noSubs + (ms > 0 ? Math.min(ms, 90_000) : 100_000 + i);
+            // A server known to give a small picture comes after the sharp ones that work.
+            rank[i] = i == pin ? -1 : recentFails(n) * 1_000_000L + noSubs + qualityPenalty(n)
+                    + (ms > 0 ? Math.min(ms, 90_000) : 100_000 + i);
         }
         Collections.sort(out, (a, b) -> Long.compare(rank[a], rank[b]));
         return out;

@@ -757,6 +757,7 @@ public class VbPlayerActivity extends Activity {
             public void onVideoSizeChanged(VideoSize v) {
                 if (v.height > 0) {
                     natHeight = v.height;
+                    Vb.serverQuality(serverIdx, v.height);
                     fitSurface(v.width * v.pixelWidthHeightRatio, v.height);
                     updateButtons();
                 }

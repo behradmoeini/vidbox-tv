@@ -118,7 +118,8 @@ with the film's clock and the text on screen, to compare with the stream's cue t
 Which servers work changes from hour to hour, so the list in `Vb.SERVERS` is not ranked by hand.
 The app remembers for each server whether it last produced a film and how long it took
 (`Vb.serverResult`), and tries them in that order (`Vb.serverOrder`): servers that have not been
-failing first, quickest to start first. A server that fails is pushed back for six hours and then
+failing first, then those that gave 1080p or more (a server seen at 720p or less is moved down;
+the best height seen in the last two weeks counts), quickest to start first. A server that fails is pushed back for six hours and then
 gets another chance. If a page gives no video within 40 seconds, or the video stalls for 30, the
 next server takes over from the same position. The Server button offers “Automatic” (the default)
 or pinning one server to be tried first.
