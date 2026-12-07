@@ -15,6 +15,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
@@ -29,11 +30,30 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.PlaybackParameters;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.hls.HlsMediaSource;
+import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.source.ProgressiveMediaSource;
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter;
+
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Full-screen player.
@@ -54,6 +74,14 @@ import java.util.List;
  *
  * Subtitles are the app's own ({@link VbSubs}), drawn inside the page over the picture and timed by
  * the page's own video clock.
+ *
+ * Native playback: the page is only needed to find the stream. As soon as it asks for an HLS
+ * playlist (or a film file), that address, with the headers the page sent, is handed to ExoPlayer
+ * (the player «شبکه نمایش خانگی» uses), the page is silenced, and the picture comes from ExoPlayer
+ * on a surface of its own: the TV's hardware decoder at full size, the best rendition the
+ * connection carries (it starts from the top instead of climbing up from the lowest, as the pages'
+ * web players do), and a long read-ahead buffer. Subtitles are then drawn by the app over it. If
+ * ExoPlayer cannot play that address, the page's own video is used as before.
  */
 public class VbPlayerActivity extends Activity {
     private static final String TAG = "Vidbox";
@@ -85,6 +113,20 @@ public class VbPlayerActivity extends Activity {
     private boolean prepared, failed, started;
     private int generation, retries;
     private long resumeAt, lastPos, duration, seekTarget = -1, waitingSince, lastSave;
+
+    // Native playback (ExoPlayer) of the stream the page asked for
+    private static final long NATIVE_WAIT_MS = 15_000;
+    private ExoPlayer exo;
+    private SurfaceView surface;
+    private boolean nat;            // ExoPlayer is the one playing
+    private long natAsked;          // when ExoPlayer was given the address (0: not for this page)
+    private boolean natBroken;      // ExoPlayer failed on this server's stream: use the page this time
+    private String natUrl;
+    private final java.util.Set<String> natSkip = new java.util.HashSet<>(); // short playlists: adverts
+    private int natHeight;
+    private TextView natSub;
+    private int[][] natCueA = new int[0][], natCueB = new int[0][];
+    private String[] natTextA = new String[0], natTextB = new String[0];
 
     private FrameLayout root;
     private View overlay;
@@ -163,6 +205,19 @@ public class VbPlayerActivity extends Activity {
         webHolder = new FrameLayout(this);
         webHolder.setDescendantFocusability(FrameLayout.FOCUS_BLOCK_DESCENDANTS);
         root.addView(webHolder, new FrameLayout.LayoutParams(-1, -1));
+        surface = new SurfaceView(this);
+        surface.setVisibility(View.GONE);
+        root.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        natSub = new TextView(this);
+        natSub.setTextColor(Color.WHITE);
+        natSub.setGravity(Gravity.CENTER);
+        natSub.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        natSub.setShadowLayer(VbUi.dp(this, 4), 0, 0, Color.BLACK);
+        natSub.setLineSpacing(0, 1.1f);
+        natSub.setVisibility(View.GONE);
+        FrameLayout.LayoutParams sl = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        sl.leftMargin = sl.rightMargin = VbUi.dp(this, 60);
+        root.addView(natSub, sl);
         cover = new View(this);
         cover.setBackgroundColor(Color.BLACK);
         root.addView(cover, new FrameLayout.LayoutParams(-1, -1));
@@ -246,6 +301,7 @@ public class VbPlayerActivity extends Activity {
         generation++;
         prepared = false;
         closePage(); // also what stops the sound
+        releaseNative();
         if (subDialog != null) subDialog.dismiss();
     }
 
@@ -290,6 +346,7 @@ public class VbPlayerActivity extends Activity {
             return;
         }
         serverIdx = order.remove(0);
+        natBroken = false;
         find();
     }
 
@@ -305,6 +362,8 @@ public class VbPlayerActivity extends Activity {
         webPaused = false;
         webEnded = false;
         webPos = webDur = 0;
+        releaseNative();
+        natAsked = 0;
         // Testing one server ("probe"): leave the page uncovered so a screenshot shows what it is doing.
         cover.setVisibility(probe != null && !probeFlags.contains("c") ? View.GONE : View.VISIBLE);
         waitingSince = 0;
@@ -356,6 +415,7 @@ public class VbPlayerActivity extends Activity {
                         return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
                     }
                 }
+                streamAsked(gen, req);
                 return null;
             }
         });
@@ -390,13 +450,19 @@ public class VbPlayerActivity extends Activity {
                 String[] p = res.replace("\"", "").split(",");
                 if (p.length == 7) {
                     int ready = Integer.parseInt(p[0]);
+                    boolean pagePaused = "1".equals(p[3]);
+                    if (nat) {
+                        // ExoPlayer plays the film: the page's own copy must stay silent and still.
+                        if (!pagePaused) js("v.muted=true;v.pause();");
+                        return;
+                    }
                     webDur = Long.parseLong(p[1]);
                     webPos = Long.parseLong(p[2]);
-                    webPaused = "1".equals(p[3]);
+                    webPaused = pagePaused;
                     webEnded = "1".equals(p[4]);
                     webBuffered = Long.parseLong(p[6]);
                     // Longer than two minutes: a film, not an advert in front of it.
-                    if (!prepared && ready >= 3 && webDur > 120_000 && Integer.parseInt(p[5]) > 0) showPage();
+                    if (!prepared && ready >= 3 && webDur > 120_000 && Integer.parseInt(p[5]) > 0 && !nativePending()) showPage();
                     if (prepared) {
                         if (ready >= 3) {
                             if (waitingSince != 0) spinner.setVisibility(View.GONE);
@@ -446,6 +512,255 @@ public class VbPlayerActivity extends Activity {
         updateButtons();
         showControls();
         loadSubs();
+    }
+
+    // ---------------------------------------------------------------- native playback
+
+    /** Is ExoPlayer working on this page's stream and still within its time to start? */
+    private boolean nativePending() {
+        return natAsked > 0 && !nat && exo != null && System.currentTimeMillis() - natAsked < NATIVE_WAIT_MS;
+    }
+
+    /** Not the main thread: a request of the page. The first that is a film's playlist or file goes to ExoPlayer. */
+    private void streamAsked(final int gen, WebResourceRequest req) {
+        if (natBroken || natAsked != 0 || probeFlags.contains("w")) return;
+        Uri u = req.getUrl();
+        String path = u.getPath() == null ? "" : u.getPath().toLowerCase();
+        String all = u.toString().toLowerCase();
+        final boolean hls = path.endsWith(".m3u8") || all.contains(".m3u8?") || all.contains("/playlist.m3u8");
+        final boolean file = !hls && (path.endsWith(".mp4") || path.endsWith(".mkv")) && !all.contains("preroll") && !all.contains("/ads");
+        if (!hls && !file) return;
+        if (all.contains("subtitle") || all.contains("/subs/") || all.contains("caption") || all.contains("thumbnail")) return;
+        final String url = u.toString();
+        synchronized (natSkip) {
+            if (natSkip.contains(url)) return;
+        }
+        final Map<String, String> h = new HashMap<>();
+        if (req.getRequestHeaders() != null) {
+            for (Map.Entry<String, String> e : req.getRequestHeaders().entrySet()) {
+                String k = e.getKey();
+                if (k == null || k.equalsIgnoreCase("Range") || k.equalsIgnoreCase("Accept-Encoding")) continue;
+                h.put(k, e.getValue());
+            }
+        }
+        try {
+            String c = CookieManager.getInstance().getCookie(url);
+            if (c != null && c.length() > 0) h.put("Cookie", c);
+        } catch (Exception ignored) {
+        }
+        Vb.MAIN.post(() -> {
+            if (gen != generation || natAsked != 0 || natBroken || isFinishing()) return;
+            startNative(gen, url, h, hls);
+        });
+    }
+
+    private void startNative(final int gen, String url, Map<String, String> headers, boolean hls) {
+        natAsked = System.currentTimeMillis();
+        natUrl = url;
+        Log.i(TAG, "native: " + (hls ? "HLS " : "file ") + url);
+        String ua = headers.remove("User-Agent");
+        if (ua == null) ua = headers.remove("user-agent");
+        DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                .setUserAgent(ua != null ? ua : Vb.UA)
+                .setDefaultRequestProperties(headers)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(20_000);
+        // Start from the top rendition: the estimate the first choice is made on is a fast line,
+        // and it only steps down if the measured speed really cannot carry it.
+        DefaultBandwidthMeter meter = new DefaultBandwidthMeter.Builder(this)
+                .setInitialBitrateEstimate(40_000_000L).build();
+        DefaultTrackSelector selector = new DefaultTrackSelector(this);
+        selector.setParameters(selector.buildUponParameters()
+                .setViewportSizeToPhysicalDisplaySize(this, true)
+                .setPreferredAudioLanguage("en")
+                .setExceedRendererCapabilitiesIfNecessary(false));
+        DefaultLoadControl load = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30_000, 180_000, 2_000, 4_000)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build();
+        exo = new ExoPlayer.Builder(this)
+                .setTrackSelector(selector)
+                .setBandwidthMeter(meter)
+                .setLoadControl(load)
+                .build();
+        exo.setAudioAttributes(new androidx.media3.common.AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true);
+        exo.setVideoSurfaceView(surface);
+        surface.setVisibility(View.VISIBLE);
+        MediaItem mi = new MediaItem.Builder().setUri(url).setMimeType(hls ? MimeTypes.APPLICATION_M3U8 : null).build();
+        MediaSource src = hls ? new HlsMediaSource.Factory(http).setAllowChunklessPreparation(true).createMediaSource(mi)
+                : new ProgressiveMediaSource.Factory(http).createMediaSource(mi);
+        exo.addListener(new Player.Listener() {
+            @Override
+            public void onPlaybackStateChanged(int state) {
+                if (gen != generation || exo == null) return;
+                if (state == Player.STATE_READY && !nat) {
+                    long d = exo.getDuration();
+                    if (d != C.TIME_UNSET && d > 0 && d < 120_000) {
+                        // An advert in front of the film: wait for the page to ask for the next one.
+                        Log.i(TAG, "native: skipped a " + d / 1000 + " s playlist (advert)");
+                        synchronized (natSkip) {
+                            natSkip.add(natUrl);
+                        }
+                        releaseNative();
+                        natAsked = 0;
+                        return;
+                    }
+                    nativeReady();
+                } else if (state == Player.STATE_ENDED && nat) {
+                    webEnded = true;
+                }
+            }
+
+            @Override
+            public void onPlayerError(PlaybackException e) {
+                if (gen != generation) return;
+                Log.i(TAG, "native error: " + e.getErrorCodeName() + " " + e.getMessage());
+                if (nat) {
+                    natBroken = true; // retry this server through its page
+                    playbackFailed("native: " + e.getErrorCodeName());
+                } else nativeFailed(gen, e.getErrorCodeName());
+            }
+
+            @Override
+            public void onVideoSizeChanged(VideoSize v) {
+                if (v.height > 0) {
+                    natHeight = v.height;
+                    fitSurface(v.width * v.pixelWidthHeightRatio, v.height);
+                    updateButtons();
+                }
+            }
+        });
+        exo.setMediaSource(src);
+        if (resumeAt > 0) exo.seekTo(resumeAt);
+        exo.setPlaybackParameters(new PlaybackParameters(speed));
+        exo.prepare();
+        exo.setPlayWhenReady(false);
+        final ExoPlayer mine = exo;
+        Vb.MAIN.postDelayed(() -> {
+            if (gen == generation && !nat && exo == mine && exo != null) nativeFailed(gen, "not ready in " + NATIVE_WAIT_MS / 1000 + " s");
+        }, NATIVE_WAIT_MS);
+    }
+
+    /** ExoPlayer could not play the page's stream: let the page's own video play it. */
+    private void nativeFailed(int gen, String why) {
+        if (gen != generation) return;
+        Log.i(TAG, "native gave up (" + why + "), using the page's video");
+        natBroken = true;
+        releaseNative();
+    }
+
+    private void nativeReady() {
+        nat = true;
+        prepared = true;
+        started = true;
+        webPaused = false;
+        duration = exo.getDuration() > 0 ? exo.getDuration() : 0;
+        long took = System.currentTimeMillis() - findStarted;
+        Log.i(TAG, "playing natively after " + took + " ms on " + Vb.SERVERS.get(serverIdx).name);
+        if (probe == null) Vb.serverResult(serverIdx, true, took);
+        js("v.muted=true;v.pause();");
+        exo.setPlayWhenReady(true);
+        cover.setVisibility(View.VISIBLE); // the page stays hidden underneath
+        surface.bringToFront();
+        natSub.bringToFront();
+        center.bringToFront();
+        spinner.bringToFront();
+        overlay.bringToFront();
+        spinner.setVisibility(View.GONE);
+        center.setVisibility(View.GONE);
+        updateButtons();
+        showControls();
+        loadSubs();
+    }
+
+    private void releaseNative() {
+        nat = false;
+        natHeight = 0;
+        if (exo != null) {
+            try {
+                exo.release();
+            } catch (Exception ignored) {
+            }
+            exo = null;
+        }
+        if (surface != null) surface.setVisibility(View.GONE);
+        if (natSub != null) natSub.setVisibility(View.GONE);
+    }
+
+    /** Letterbox the picture: the surface takes the film's shape, as large as the screen allows. */
+    private void fitSurface(float w, float h) {
+        int sw = root.getWidth(), sh = root.getHeight();
+        if (sw == 0 || sh == 0 || w <= 0 || h <= 0) return;
+        float k = Math.min(sw / w, sh / h);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) surface.getLayoutParams();
+        lp.width = Math.round(w * k);
+        lp.height = Math.round(h * k);
+        lp.gravity = Gravity.CENTER;
+        surface.setLayoutParams(lp);
+    }
+
+    private void vPlay() {
+        if (nat && exo != null) exo.setPlayWhenReady(true);
+        else js("v.play();");
+    }
+
+    private void vPause() {
+        if (nat && exo != null) exo.setPlayWhenReady(false);
+        else js("v.pause();");
+    }
+
+    private void vSeek(long ms) {
+        if (nat && exo != null) exo.seekTo(ms);
+        else js("v.currentTime=" + ms / 1000.0 + ";");
+    }
+
+    /** The lines of a track as the page's box gets them, kept here for drawing over ExoPlayer's picture. */
+    private static Object[] cueArrays(String json) {
+        try {
+            JSONArray a = new JSONArray(json);
+            int[][] t = new int[a.length()][];
+            String[] x = new String[a.length()];
+            for (int i = 0; i < a.length(); i++) {
+                JSONArray c = a.getJSONArray(i);
+                t[i] = new int[]{c.getInt(0), c.getInt(1)};
+                x[i] = c.getString(2);
+            }
+            return new Object[]{t, x};
+        } catch (Exception e) {
+            return new Object[]{new int[0][], new String[0]};
+        }
+    }
+
+    private static String cueAt(int[][] t, String[] x, long ms) {
+        int lo = 0, hi = t.length - 1;
+        while (lo <= hi) {
+            int m = (lo + hi) >>> 1;
+            if (t[m][1] <= ms) lo = m + 1;
+            else if (t[m][0] > ms) hi = m - 1;
+            else return x[m];
+        }
+        return "";
+    }
+
+    private final Runnable subTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!nat || exo == null) return;
+            long t = exo.getCurrentPosition() - subOffset;
+            String a = cueAt(natCueA, natTextA, t), b = cueAt(natCueB, natTextB, t);
+            String txt = a.length() > 0 && b.length() > 0 ? a + "\n" + b : a + b;
+            if (!txt.contentEquals(natSub.getText())) natSub.setText(txt);
+            natSub.setVisibility(txt.length() > 0 ? View.VISIBLE : View.GONE);
+            Vb.MAIN.postDelayed(this, 100);
+        }
+    };
+
+    private void placeNativeSubs() {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) natSub.getLayoutParams();
+        lp.bottomMargin = Math.round(root.getHeight() * (subLifted ? 0.27f : 0.06f));
+        natSub.setLayoutParams(lp);
     }
 
     // ---------------------------------------------------------------- subtitles
@@ -605,12 +920,24 @@ public class VbPlayerActivity extends Activity {
     private void applySubs() {
         updateButtons();
         refreshSubPanel();
-        if (web == null || !prepared) return;
+        if (!prepared || (web == null && !nat)) return;
         boolean en = subMode == 1 || subMode == 3, fa = subMode == 2 || subMode == 3;
         // Asked for Persian but there is none (or the other way round): show the one that exists.
         if (fa && !en && subFa == null && subEn != null) en = true;
         if (en && !fa && subEn == null && subFa != null) fa = true;
         String a = VbSubs.js(en ? subEn : null), b = VbSubs.js(fa ? subFa : null);
+        if (nat) {
+            Object[] ca = cueArrays(a), cb = cueArrays(b);
+            natCueA = (int[][]) ca[0];
+            natTextA = (String[]) ca[1];
+            natCueB = (int[][]) cb[0];
+            natTextB = (String[]) cb[1];
+            natSub.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, root.getHeight() * (en && fa ? 0.039f : 0.046f));
+            placeNativeSubs();
+            Vb.MAIN.removeCallbacks(subTick);
+            Vb.MAIN.post(subTick);
+            return;
+        }
         web.evaluateJavascript("(function(){var S=window.__vbx;if(!S){"
                 + "var d=document.createElement('div');d.id='vbxsub';"
                 + "d.style.cssText='visibility:visible!important;position:fixed!important;left:6vw;right:6vw;bottom:6vh;z-index:2147483647!important;"
@@ -631,6 +958,10 @@ public class VbPlayerActivity extends Activity {
     private void liftSubs(boolean up) {
         if (subLifted == up) return;
         subLifted = up;
+        if (nat) {
+            placeNativeSubs();
+            return;
+        }
         if (web != null && prepared) {
             web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.box.style.bottom='" + (up ? "27vh" : "6vh") + "';})()", null);
         }
@@ -645,7 +976,7 @@ public class VbPlayerActivity extends Activity {
     private void moveSubs(int byMs) {
         subOffset += byMs;
         Vb.prefs().edit().putInt("sub_off_" + subPrefKey(), subOffset).apply();
-        if (web != null && prepared) web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.off=" + subOffset + ";})()", null);
+        if (web != null && prepared && !nat) web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.off=" + subOffset + ";})()", null);
         refreshSubPanel();
     }
 
@@ -811,6 +1142,7 @@ public class VbPlayerActivity extends Activity {
         Log.i(TAG, "playback failed (" + why + "), retry " + retries);
         save();
         prepared = false;
+        releaseNative();
         resumeAt = lastPos;
         if (retries < 1) {
             retries++;
@@ -839,6 +1171,22 @@ public class VbPlayerActivity extends Activity {
 
     private void onTick() {
         long nowMs = System.currentTimeMillis();
+        if (nat && exo != null) {
+            webPos = exo.getCurrentPosition();
+            long d = exo.getDuration();
+            if (d != C.TIME_UNSET && d > 0) webDur = d;
+            webBuffered = exo.getBufferedPosition();
+            webPaused = !exo.getPlayWhenReady();
+            if (exo.getPlaybackState() == Player.STATE_BUFFERING) {
+                if (waitingSince == 0) {
+                    waitingSince = nowMs;
+                    spinner.setVisibility(View.VISIBLE);
+                }
+            } else if (waitingSince != 0) {
+                waitingSince = 0;
+                spinner.setVisibility(View.GONE);
+            }
+        }
         if (prepared) {
             try {
                 long p = webPos;
@@ -885,7 +1233,8 @@ public class VbPlayerActivity extends Activity {
         playBtn.setText(playing() || !prepared ? "Pause" : "Play");
         String s = speed == Math.round(speed) ? String.valueOf(Math.round(speed)) : String.valueOf(speed);
         speedBtn.setText("Speed " + s + "×");
-        serverBtn.setText("Server: " + (serverIdx < 0 ? "…" : Vb.SERVERS.get(serverIdx).name));
+        serverBtn.setText("Server: " + (serverIdx < 0 ? "…" : Vb.SERVERS.get(serverIdx).name)
+                + (nat && natHeight > 0 ? "  ·  " + natHeight + "p" : ""));
         String sub;
         if (subMode == 0) sub = "Off";
         else if (!prepared || (subLoading && subEn == null && subFa == null)) sub = "…";
@@ -903,7 +1252,8 @@ public class VbPlayerActivity extends Activity {
     }
 
     private void applySpeed() {
-        if (prepared) js("v.playbackRate=" + speed + ";");
+        if (nat && exo != null) exo.setPlaybackParameters(new PlaybackParameters(speed));
+        else if (prepared) js("v.playbackRate=" + speed + ";");
     }
 
     private void nextSpeed() {
@@ -935,12 +1285,12 @@ public class VbPlayerActivity extends Activity {
         }
         if (!prepared) return;
         if (playing()) {
-            js("v.pause();");
+            vPause();
             webPaused = true;
             save();
             say("Paused");
         } else {
-            js("v.play();");
+            vPlay();
             webPaused = false;
             center.setVisibility(View.GONE);
         }
@@ -965,7 +1315,7 @@ public class VbPlayerActivity extends Activity {
 
     private void commitSeek() {
         if (!prepared || seekTarget < 0) return;
-        js("v.currentTime=" + seekTarget / 1000.0 + ";");
+        vSeek(seekTarget);
         lastPos = webPos = seekTarget;
         seekTarget = -1;
         center.setVisibility(View.GONE);
@@ -988,6 +1338,7 @@ public class VbPlayerActivity extends Activity {
                     order.clear();
                     for (int i : Vb.serverOrder()) if (i != which) order.add(i);
                     serverIdx = which;
+                    natBroken = false;
                     find();
                 })
                 .show();

@@ -5,7 +5,7 @@ name it started with. An Android TV app that browses films and series (catalogue
 stream servers [vidbox.wtf](https://vidbox.wtf) uses. A companion web portal lives in `web/`.
 
 Built the same way as «شبکه نمایش خانگی» in `alphadl-tv`: plain Java against the Android framework,
-no libraries, and a command-line build (`javac` → `d8` → `aapt2` → `zipalign` → `apksigner`).
+with ExoPlayer (Media3 jars in `libs/`) as the only library, and a command-line build (`javac` → `d8` → `aapt2` → `zipalign` → `apksigner`).
 
 ## Layout
 
@@ -67,6 +67,18 @@ over them. So the player opens the server's page out of sight in a WebView, taps
 the page's `<video>` element has a film in it (longer than two minutes, so not an advert), only the
 picture is shown, full-screen, and that element is driven from the app: play, pause, seek, speed,
 and the position saved every five seconds for Resume.
+
+### Native playback (ExoPlayer)
+
+The page is only needed to find the stream. The first HLS playlist (or film file) it asks for is
+handed, with the headers the page sent, to ExoPlayer (Media3, `libs/`), the same player
+«شبکه نمایش خانگی» uses. The page's own video is then muted and paused, and the picture comes
+from ExoPlayer on its own surface: the TV's hardware decoder, the best rendition the connection
+carries (it starts at the top instead of climbing up from the lowest, as the pages' web players
+do), and up to three minutes read ahead. The Server button shows the height being played
+(“1080p”). A playlist under two minutes is an advert and is skipped. If ExoPlayer cannot play the
+address within 15 seconds, or fails later, the page's own video plays it as before. `--es probe 0w`
+forces the page's video, to compare.
 
 ### Subtitles
 

@@ -39,16 +39,19 @@ mkdir -p build "$OUT/classes" "$OUT/dex"
 rm -rf "$OUT/classes"/* "$OUT/dex"/*
 
 echo "Compiling Java sources..."
-javac -g:none -Xlint:-options -encoding UTF-8 --release 11 -classpath "$ANDROID_JAR" -d "$OUT/classes" \
+# Libraries (libs/): ExoPlayer / Media3 1.5.1 with its HLS module and what it needs (Guava,
+# AndroidX core, collection, exifinterface): each AAR's classes.jar as published on Google Maven.
+LIBS=$(ls libs/*.jar | tr '\n' ':')
+javac -g:none -Xlint:-options -encoding UTF-8 --release 11 -classpath "$ANDROID_JAR:$LIBS" -d "$OUT/classes" \
   $(find src -name '*.java')
 
 echo "Dexing with D8..."
 if [ -f "$D8_JAR" ]; then
   java -cp "$D8_JAR" com.android.tools.r8.D8 --release --min-api 24 --lib "$ANDROID_JAR" --output "$OUT/dex" \
-    $(find "$OUT/classes" -name '*.class')
+    $(find "$OUT/classes" -name '*.class') libs/*.jar
 else
   "$BT/d8" --release --min-api 24 --lib "$ANDROID_JAR" --output "$OUT/dex" \
-    $(find "$OUT/classes" -name '*.class')
+    $(find "$OUT/classes" -name '*.class') libs/*.jar
 fi
 
 echo "Compiling resources with aapt2..."
@@ -58,7 +61,7 @@ echo "Compiling resources with aapt2..."
   --version-code "${VC:-1}" --version-name "${VN:-dev}" "$OUT/res.zip"
 
 echo "Packaging APK..."
-(cd "$OUT/dex" && zip -q -j ../unsigned.apk classes.dex)
+(cd "$OUT/dex" && zip -q -j ../unsigned.apk classes*.dex)
 
 echo "Aligning and signing..."
 "$BT/zipalign" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
