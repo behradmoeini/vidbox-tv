@@ -115,12 +115,18 @@ with the film's clock and the text on screen, to compare with the stream's cue t
 
 ### Choosing the server
 
-`Vb.SERVERS` holds the 35 servers movies7to.net lists, in its order (VidEasy first, the default).
-Which servers work changes from hour to hour, so that order is only where they start.
-The app remembers for each server whether it last produced a film and how long it took
-(`Vb.serverResult`), and tries them in that order (`Vb.serverOrder`): servers that have not been
-failing first, then those that gave 1080p or more (a server seen at 720p or less is moved down;
-the best height seen in the last two weeks counts), quickest to start first. A server that fails is pushed back for six hours and then
+`Vb.SERVERS` holds the 35 servers movies7to.net lists, in its order (VidEasy first), then the
+seven the app had before that the site does not list. That order is only where they start: the app
+measures each server while it plays and ranks them (`Vb.serverPenalty`) by, in this order of weight,
+
+1. **smooth playback**: the share of watching time spent stuck loading (not counting the moments
+   after the start or a seek), and how fast it starts;
+2. **quality**: the picture height it played at (1080p and up best);
+3. **subtitles of its own**, while subtitles are on.
+
+A server not tried yet sits between the known good and the known poor ones, so it gets a chance.
+The Server button lists them best first, each with what has been seen of it
+(“1080p · smooth · subtitles”). A server that fails is pushed back for six hours and then
 gets another chance. If a page gives no video within 40 seconds, or the video stalls for 30, the
 next server takes over from the same position. The Server button offers “Automatic” (the default)
 or pinning one server to be tried first.

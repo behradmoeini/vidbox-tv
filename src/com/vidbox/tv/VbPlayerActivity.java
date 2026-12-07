@@ -133,6 +133,10 @@ public class VbPlayerActivity extends Activity {
     private int[][] natCueA = new int[0][], natCueB = new int[0][];
     private String[] natTextA = new String[0], natTextB = new String[0];
 
+    // How smoothly the current server plays (Vb.serverSmooth): time watching and time stuck loading.
+    private long smoothPlayMs, smoothBufMs, smoothTick, smoothGraceUntil;
+    private int smoothServer = -1; // the server those times belong to
+
     private FrameLayout root;
     private View overlay;
     private TextView title, subtitle, now, total, center;
@@ -370,6 +374,7 @@ public class VbPlayerActivity extends Activity {
         Vb.MAIN.removeCallbacks(hide);
         Vb.MAIN.removeCallbacks(commitSeek);
         save();
+        flushSmooth();
         generation++;
         prepared = false;
         closePage(); // also what stops the sound
@@ -429,7 +434,19 @@ public class VbPlayerActivity extends Activity {
     }
 
     /** Open the current server's page out of sight and wait for its player to ask for a stream. */
+    /** Hand what was measured of the server just used to its record, and start counting afresh. */
+    private void flushSmooth() {
+        // A short look says little, unless it was spent mostly stuck.
+        if (smoothServer >= 0 && probe == null && (smoothPlayMs + smoothBufMs >= 60_000 || smoothBufMs >= 20_000)) {
+            Log.i(TAG, "smoothness of " + Vb.SERVERS.get(smoothServer).name + ": " + smoothBufMs / 1000 + " s loading in "
+                    + (smoothPlayMs + smoothBufMs) / 1000 + " s");
+            Vb.serverSmooth(smoothServer, smoothPlayMs, smoothBufMs);
+        }
+        smoothPlayMs = smoothBufMs = 0;
+    }
+
     private void find() {
+        flushSmooth();
         final int gen = ++generation;
         final Vb.Server server = Vb.SERVERS.get(serverIdx);
         prepared = false;
@@ -573,6 +590,9 @@ public class VbPlayerActivity extends Activity {
     /** The page's own video has started: uncover the page and take over its video element. */
     private void showPage() {
         prepared = true;
+        smoothGraceUntil = System.currentTimeMillis() + 6000;
+        if (smoothServer != serverIdx) flushSmooth();
+        smoothServer = serverIdx;
         started = true;
         duration = webDur;
         long took = System.currentTimeMillis() - findStarted;
@@ -785,6 +805,9 @@ public class VbPlayerActivity extends Activity {
     private void nativeReady() {
         nat = true;
         prepared = true;
+        smoothGraceUntil = System.currentTimeMillis() + 6000;
+        if (smoothServer != serverIdx) flushSmooth();
+        smoothServer = serverIdx;
         started = true;
         webPaused = false;
         duration = exo.getDuration() > 0 ? exo.getDuration() : 0;
@@ -1381,6 +1404,14 @@ public class VbPlayerActivity extends Activity {
 
     private void onTick() {
         long nowMs = System.currentTimeMillis();
+        long dt = smoothTick == 0 ? 0 : Math.min(nowMs - smoothTick, 1000);
+        smoothTick = nowMs;
+        // Smoothness: while the viewer wants the film to play, is it playing or stuck loading?
+        // Loading just after the start or a seek is expected and not counted.
+        if (prepared && !failed && !webPaused && seekTarget < 0 && nowMs > smoothGraceUntil) {
+            if (waitingSince > 0) smoothBufMs += dt;
+            else smoothPlayMs += dt;
+        }
         if (nat && exo != null) {
             webPos = exo.getCurrentPosition();
             long d = exo.getDuration();
@@ -1549,6 +1580,7 @@ public class VbPlayerActivity extends Activity {
     private void commitSeek() {
         if (!prepared || seekTarget < 0) return;
         vSeek(seekTarget);
+        smoothGraceUntil = System.currentTimeMillis() + 8000;
         lastPos = webPos = seekTarget;
         seekTarget = -1;
         bar.setBubble(null);
@@ -1556,11 +1588,19 @@ public class VbPlayerActivity extends Activity {
     }
 
     private void pickServer() {
-        String[] names = new String[Vb.SERVERS.size()];
-        for (int i = 0; i < names.length; i++) names[i] = Vb.SERVERS.get(i).name;
+        // Best first, as the app ranks them, each with what has been seen of it.
+        final List<Integer> ranked = Vb.serverOrder();
+        String[] names = new String[ranked.size()];
+        int cur = 0;
+        for (int k = 0; k < names.length; k++) {
+            int i = ranked.get(k);
+            names[k] = Vb.SERVERS.get(i).name + "   —   " + Vb.serverSummary(i);
+            if (i == serverIdx) cur = k;
+        }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Play from")
-                .setSingleChoiceItems(names, Math.max(serverIdx, 0), (d, which) -> {
+                .setTitle("Play from (best first)")
+                .setSingleChoiceItems(names, cur, (d, k) -> {
+                    final int which = ranked.get(k);
                     d.dismiss();
                     if (which == serverIdx && !failed) return;
                     save();

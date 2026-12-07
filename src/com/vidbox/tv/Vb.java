@@ -293,8 +293,8 @@ public final class Vb {
     }
 
     /**
-     * The stream servers, in the order movies7to.net (123moviesgot.pages.dev) lists them: VidEasy
-     * is the default. The order is where a server starts; {@link #serverOrder} then moves servers
+     * The stream servers: the ones movies7to.net (123moviesgot.pages.dev) lists, in its order
+     * (VidEasy is the default), then the ones the app had before that it does not list. The order is where a server starts; {@link #serverOrder} then moves servers
      * that work, give a sharp picture and start quickly ahead of the rest.
      */
     public static final List<Server> SERVERS = Collections.unmodifiableList(Arrays.asList(
@@ -437,6 +437,35 @@ public final class Vb {
             new Server("Rivestream", "",
                     "https://rivestream.org/embed?type=movie&id={id}",
                     "https://rivestream.org/embed?type=tv&id={id}&season={season}&episode={episode}",
+                    false),
+            // Servers the app had before that the site does not list.
+            new Server("Max (YTHD)", "US",
+                    "https://ythd.org/embed/{id}",
+                    "https://ythd.org/embed/{id}/{season}-{episode}",
+                    false),
+            new Server("4K (Vidrift)", "GB",
+                    "https://embed.vidrift.net/embed/movie/{id}?autoplay=true",
+                    "https://embed.vidrift.net/embed/tv/{id}/{season}/{episode}?autoplay=true",
+                    false),
+            new Server("Premium (Vidy)", "US",
+                    "https://www.vidy.st/movie/{id}?color=38BDF8&autoplay=true",
+                    "https://www.vidy.st/tv/{id}/{season}/{episode}?color=38BDF8&nextEpisode=true&autoplayNextEpisode=true&autoplay=true",
+                    false),
+            new Server("Nxsha", "US",
+                    "https://nxsha.space/embed/movie/{id}?lang=en&autoplay=true&sub=en",
+                    "https://nxsha.space/embed/tv/{id}/{season}/{episode}?lang=en&autoplay=true&sub=en",
+                    false),
+            new Server("Vidspark", "AU",
+                    "https://vidnest.pro/movie/{id}?autoplay=true",
+                    "https://vidnest.pro/tv/{id}/{season}/{episode}?autoplay=true",
+                    false),
+            new Server("2Embed", "AU",
+                    "https://2embed.stream/embed/movie/{id}",
+                    "https://www.2embed.stream/embed/tv/{id}/{season}/{episode}",
+                    false),
+            new Server("Cinemaos", "US",
+                    "https://cinemaos.tech/player/{id}",
+                    "https://cinemaos.tech/player/{id}/{season}/{episode}",
                     false)
     ));
 
@@ -710,12 +739,64 @@ public final class Vb {
     }
 
     /** How far down the list a server's picture puts it: none for 1080p and up, more the smaller it is. */
-    private static long qualityPenalty(String name) {
-        int h = prefs.getInt("srv_h_" + name, 0);
-        if (h == 0) return 0; // not known: speed alone decides
-        if (h >= 1000) return 0;
-        if (h >= 700) return 80_000;
-        return 140_000;
+    /**
+     * Record how smoothly a server played: of {@code playMs + bufMs} spent wanting to watch,
+     * {@code bufMs} was spent stuck loading (not counting the moments after a seek or the start).
+     * Kept as a running average, recent sessions counting most.
+     */
+    public static void serverSmooth(int index, long playMs, long bufMs) {
+        if (prefs == null || index < 0 || playMs + bufMs <= 0) return;
+        String n = SERVERS.get(index).name;
+        float f = bufMs / (float) (playMs + bufMs);
+        float old = prefs.getFloat("srv_stall_" + n, -1f);
+        prefs.edit().putFloat("srv_stall_" + n, old < 0 ? f : old * 0.6f + f * 0.4f).apply();
+    }
+
+    /**
+     * How far down the list a server goes, from what has been seen of it. In the owner's order of
+     * importance, so each weighs more than the next can:
+     *   1. smooth: time spent stuck loading while watching (up to 300 000), and how fast it starts
+     *      (up to 45 000);
+     *   2. quality: the picture height it played at (up to 140 000);
+     *   3. subtitles of its own, while subtitles are on (up to 50 000).
+     * What is not known yet costs a middle amount, so an untried server is tried before one known
+     * to be poor, but after one known to be good.
+     */
+    static long serverPenalty(String n, boolean subsWanted) {
+        long p = 0;
+        float stall = prefs.getFloat("srv_stall_" + n, -1f);
+        if (stall < 0) p += 40_000;
+        else if (stall >= 0.05f) p += 300_000;
+        else if (stall >= 0.02f) p += 150_000;
+        else if (stall >= 0.005f) p += 60_000;
+        long ms = prefs.getLong("srv_ms_" + n, 0);
+        p += ms > 0 ? Math.min(ms, 90_000) / 2 : 45_000;
+        int h = prefs.getInt("srv_h_" + n, 0);
+        if (h == 0) p += 40_000;
+        else if (h >= 1000) p += 0;
+        else if (h >= 700) p += 80_000;
+        else p += 140_000;
+        if (subsWanted) {
+            int sub = prefs.getInt("srv_subs_" + n, -1);
+            p += sub < 0 ? 20_000 : sub == 0 ? 50_000 : 0;
+        }
+        return p;
+    }
+
+    /** One line about what is known of a server, for the server list: "1080p · smooth · subtitles". */
+    public static String serverSummary(int index) {
+        if (prefs == null) return "";
+        String n = SERVERS.get(index).name;
+        List<String> parts = new ArrayList<>();
+        int h = prefs.getInt("srv_h_" + n, 0);
+        if (h > 0) parts.add(h + "p");
+        float stall = prefs.getFloat("srv_stall_" + n, -1f);
+        if (stall >= 0) parts.add(stall < 0.005f ? "smooth" : stall < 0.02f ? "some loading" : "stalls");
+        int sub = prefs.getInt("srv_subs_" + n, -1);
+        if (sub >= 0) parts.add(sub == 1 ? "subtitles" : "no subtitles");
+        if (recentFails(n) > 0) parts.add("failed lately");
+        if (parts.isEmpty()) return "not tried yet";
+        return android.text.TextUtils.join("  ·  ", parts);
     }
 
     /** Remember whether a server's stream carried subtitles of its own (the only ones whose timing can be checked). */
@@ -733,7 +814,8 @@ public final class Vb {
 
     /**
      * The servers in the order to try them now: the pinned one first if there is one, then those
-     * that have not been failing, sharpest picture (1080p and up) and then quickest to start first; ones never tried keep their list order
+     * that have not been failing, ranked by {@link #serverPenalty} (smooth, then sharp, then with
+     * subtitles of their own); list order breaks ties; ones never tried keep their list order
      * after the proven ones.
      */
     public static List<Integer> serverOrder() {
@@ -745,12 +827,8 @@ public final class Vb {
         final long[] rank = new long[out.size()];
         for (int i = 0; i < rank.length; i++) {
             String n = SERVERS.get(i).name;
-            long ms = prefs.getLong("srv_ms_" + n, 0);
-            // With subtitles on, a server known to carry none comes after the others that work.
-            long noSubs = subsWanted && prefs.getInt("srv_subs_" + n, -1) == 0 ? 150_000 : 0;
-            // A server known to give a small picture comes after the sharp ones that work.
-            rank[i] = i == pin ? -1 : recentFails(n) * 1_000_000L + noSubs + qualityPenalty(n)
-                    + (ms > 0 ? Math.min(ms, 90_000) : 100_000 + i);
+            // Failing lately puts it after every working one; then smooth, sharp, with subtitles.
+            rank[i] = i == pin ? -1 : recentFails(n) * 1_000_000L + serverPenalty(n, subsWanted) + i;
         }
         Collections.sort(out, (a, b) -> Long.compare(rank[a], rank[b]));
         return out;
