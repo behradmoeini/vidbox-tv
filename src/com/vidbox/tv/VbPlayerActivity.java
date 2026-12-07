@@ -296,29 +296,24 @@ public class VbPlayerActivity extends Activity {
         line.addView(total, new LinearLayout.LayoutParams(dp(84), dp(Bar.TRACK_FROM_BOTTOM * 2)));
         bottom.addView(line);
 
-        // Transport buttons in the middle; subtitles, speed and server on the right.
+        // Round buttons on the left, the settings (subtitles, speed, server) on the right: two
+        // groups that can never run into each other, whatever the values say.
         FrameLayout rowFrame = new FrameLayout(this);
         final LinearLayout transport = new LinearLayout(this);
-        transport.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        transport.setGravity(Gravity.TOP | Gravity.LEFT);
         boolean series = Vb.TYPE_TV.equals(item.type);
         if (series) addCtl(transport, Ctl.PREV, "Previous episode", 48, v -> jump(-1));
         addCtl(transport, Ctl.BACK10, "Back 10 s", 48, v -> nudge(-1, 0));
         playBtn = addCtl(transport, Ctl.PAUSE, "Pause", 60, v -> toggle());
         addCtl(transport, Ctl.FWD10, "Forward 10 s", 48, v -> nudge(1, 0));
         if (series) addCtl(transport, Ctl.NEXT, "Next episode", 48, v -> jump(1));
-        rowFrame.addView(transport, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL | Gravity.TOP));
+        rowFrame.addView(transport, new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP));
         final LinearLayout extras = new LinearLayout(this);
         extras.setGravity(Gravity.TOP);
         subBtn = addCtl(extras, Ctl.TEXT, "Subtitles", 48, v -> subtitlePanel());
         speedBtn = addCtl(extras, Ctl.TEXT, "Speed", 48, v -> nextSpeed());
         serverBtn = addCtl(extras, Ctl.TEXT, "Server", 48, v -> pickServer());
         rowFrame.addView(extras, new FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT | Gravity.TOP));
-        // If the pills on the right reach the round buttons, move the buttons left until there is a gap.
-        rowFrame.addOnLayoutChangeListener((rv, l1, t1, r1, b1, l0, t0, r0, b0) -> {
-            float over = transport.getRight() + dp(20) - extras.getLeft();
-            float shift = over > 0 ? -Math.min(over, transport.getLeft()) : 0;
-            if (transport.getTranslationX() != shift) transport.setTranslationX(shift);
-        });
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
         rl.topMargin = dp(2);
         bottom.addView(rowFrame, rl);
@@ -350,7 +345,7 @@ public class VbPlayerActivity extends Activity {
         Ctl c = new Ctl(this, kind, name, sizeDp);
         c.setOnClickListener(click);
         // Round buttons get equal slots; the text ones are as wide as they need.
-        parent.addView(c, new LinearLayout.LayoutParams(kind == Ctl.TEXT ? -2 : dp(96), -2));
+        parent.addView(c, new LinearLayout.LayoutParams(kind == Ctl.TEXT ? -2 : dp(sizeDp == 60 ? 84 : 72), -2));
         row.add(c);
         return c;
     }
@@ -920,9 +915,21 @@ public class VbPlayerActivity extends Activity {
         }
     };
 
+    /** True while the subtitle panel is open: the words move left of it, so timing can be judged. */
+    private boolean subAside;
+
+    private void subsAside(boolean on) {
+        subAside = on;
+        if (nat) placeNativeSubs();
+        else if (web != null && prepared) {
+            web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.box.style.right='" + (on ? "432px" : "6vw") + "';})()", null);
+        }
+    }
+
     private void placeNativeSubs() {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) natSub.getLayoutParams();
-        lp.bottomMargin = Math.round(root.getHeight() * (subLifted ? 0.27f : 0.06f));
+        lp.rightMargin = dp(subAside ? 432 : 60);
+        lp.bottomMargin = Math.round(root.getHeight() * (subLifted ? 0.37f : 0.06f));
         natSub.setLayoutParams(lp);
     }
 
@@ -1135,7 +1142,7 @@ public class VbPlayerActivity extends Activity {
                 + "var at=function(c,t){var lo=0,hi=c.length-1;while(lo<=hi){var m=(lo+hi)>>1;if(c[m][1]<=t)lo=m+1;else if(c[m][0]>t)hi=m-1;else return c[m][2];}return '';};"
                 + "setInterval(function(){var v=document.querySelector('video');if(!v)return;var t=v.currentTime*1000-S.off;"
                 + "var x=at(S.A,t),y=at(S.B,t);if(ea.textContent!==x)ea.textContent=x;if(eb.textContent!==y)eb.textContent=y;},100);}"
-                + "S.A=" + a + ";S.B=" + b + ";S.off=" + subOffset + ";S.box.style.bottom='" + (subLifted ? "27vh" : "6vh") + "';"
+                + "S.A=" + a + ";S.B=" + b + ";S.off=" + subOffset + ";S.box.style.bottom='" + (subLifted ? "37vh" : "6vh") + "';S.box.style.right='" + (subAside ? "432px" : "6vw") + "';"
                 // Two languages at once are four lines: a little smaller, so they cover less of the picture.
                 + "S.box.style.fontSize='" + String.format(java.util.Locale.US, "%.2fvh", (en && fa ? 3.9f : 4.6f) * subScale()) + "';})()", null);
     }
@@ -1149,7 +1156,7 @@ public class VbPlayerActivity extends Activity {
             return;
         }
         if (web != null && prepared) {
-            web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.box.style.bottom='" + (up ? "27vh" : "6vh") + "';})()", null);
+            web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.box.style.bottom='" + (up ? "37vh" : "6vh") + "';})()", null);
         }
     }
 
@@ -1221,102 +1228,133 @@ public class VbPlayerActivity extends Activity {
 
     private void refreshSubPanel() {
         if (subInfo == null || subDialog == null || !subDialog.isShowing()) return;
+        if (subTimeValue != null) {
+            subTimeValue.setText(subOffset == 0 ? "0.0 s" : String.format(java.util.Locale.US, "%+.1f s", subOffset / 1000f));
+        }
         StringBuilder sb = new StringBuilder();
         if (subLoading) sb.append("Looking for subtitles…");
         else {
-            sb.append("English: ").append(describe(subEn, subFilesEn));
-            sb.append("\nPersian: ").append(describe(subFa, subFilesFa));
-            if (!subHasOwn) sb.append("\nThis server carries no subtitles of its own, so the timing could not be checked:"
-                    + " move it with Earlier / Later if the words are off, or play from a server with subtitles.");
+            sb.append("English  ·  ").append(shortState(subEn, subFilesEn));
+            sb.append("\nPersian  ·  ").append(shortState(subFa, subFilesFa));
         }
-        sb.append("\n").append(subTiming());
         subInfo.setText(sb.toString());
     }
 
+    /** A few words on one language's subtitles, for the panel's status lines. */
+    private String shortState(VbSubs.Track t, List<VbSubs.File> files) {
+        if (t == null) return files == null || files.isEmpty() ? "none found" : "none fits";
+        if (t.own) return "the stream's own, in time";
+        if (t.machine) return t.checked ? "translated, in time" : "translated, timing unchecked";
+        String which = "file " + (t.index + 1) + " of " + t.count;
+        return which + (t.checked ? ", in time" : ", timing unchecked");
+    }
+
     /** The subtitle panel: language, timing, another file. It sits in a corner so the film stays in view. */
+    private TextView subTimeValue;
+
+    /** A small pill for the subtitle panel. */
+    private TextView chip(String label) {
+        TextView t = VbUi.pill(this, label);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
+        t.setPadding(dp(13), dp(6), dp(13), dp(6));
+        return t;
+    }
+
+    /** A section heading of the panel. */
+    private TextView heading(String s) {
+        TextView t = VbUi.label(this, s, 11, VbUi.DIM, true);
+        t.setLetterSpacing(0.08f);
+        return t;
+    }
+
+    private LinearLayout chipRow(LinearLayout col, String title, int topDp) {
+        col.addView(heading(title), VbUi.lp(-2, -2, 0, dp(topDp), 0, dp(6)));
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        col.addView(row, new LinearLayout.LayoutParams(-2, -2));
+        return row;
+    }
+
+    private void addChip(LinearLayout row, TextView t) {
+        row.addView(t, VbUi.lp(-2, -2, 0, 0, dp(6), 0));
+    }
+
+    /** One group of choices where exactly one is selected. */
+    private void choiceRow(LinearLayout row, String[] labels, int current, final java.util.function.IntConsumer pick, List<TextView> out) {
+        for (int i = 0; i < labels.length; i++) {
+            final int k = i;
+            final TextView t = chip(labels[i]);
+            t.setSelected(i == current);
+            VbUi.restyle(t);
+            t.setOnClickListener(v -> {
+                pick.accept(k);
+                for (int j = 0; j < out.size(); j++) {
+                    out.get(j).setSelected(j == k);
+                    VbUi.restyle(out.get(j));
+                }
+            });
+            out.add(t);
+            addChip(row, t);
+        }
+    }
+
+    /**
+     * The subtitle panel: a compact card on the right, over the picture (the control bar is
+     * hidden while it is open). Sections: language, size, timing, source; one status line.
+     */
     private void subtitlePanel() {
+        setShown(false);
+        subsAside(true);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        int pad = VbUi.dp(this, 18);
-        col.setPadding(pad, pad, pad, pad);
-        col.setBackground(VbUi.round(0xF0101014, VbUi.dp(this, 14), 0, 0));
-        col.addView(VbUi.label(this, "Subtitles", 18, Color.WHITE, true));
+        col.setPadding(dp(22), dp(18), dp(22), dp(20));
+        col.setBackground(VbUi.round(0xF2111827, dp(18), 0, 0));
+        col.addView(VbUi.label(this, "Subtitles", 17, Color.WHITE, true));
 
         final List<TextView> modes = new ArrayList<>();
-        LinearLayout modeRow = new LinearLayout(this);
-        for (int i = 0; i < SUB_MODES.length; i++) {
-            final int m = i;
-            final TextView t = VbUi.pill(this, SUB_MODES[i]);
-            t.setSelected(i == subMode);
-            VbUi.restyle(t);
-            t.setOnClickListener(v -> {
-                setSubMode(m);
-                for (int j = 0; j < modes.size(); j++) {
-                    modes.get(j).setSelected(j == m);
-                    VbUi.restyle(modes.get(j));
-                }
-            });
-            modes.add(t);
-            modeRow.addView(t, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        }
-        col.addView(modeRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 12), 0, 0));
+        choiceRow(chipRow(col, "LANGUAGE", 12), new String[]{"Off", "English", "فارسی", "Both"}, subMode, this::setSubMode, modes);
 
-        // Text size: the choice is kept and used for every film.
-        col.addView(VbUi.label(this, "Text size", 14, VbUi.DIM, false), VbUi.lp(-2, -2, 0, VbUi.dp(this, 14), 0, 0));
-        final List<TextView> sizes = new ArrayList<>();
-        LinearLayout sizeRow = new LinearLayout(this);
-        int curSize = Vb.prefs().getInt("sub_size", 1);
-        for (int i = 0; i < SUB_SIZES.length; i++) {
-            final int z = i;
-            final TextView t = VbUi.pill(this, SUB_SIZES[i]);
-            t.setSelected(i == curSize);
-            VbUi.restyle(t);
-            t.setOnClickListener(v -> {
-                Vb.prefs().edit().putInt("sub_size", z).apply();
-                applySubs();
-                for (int j = 0; j < sizes.size(); j++) {
-                    sizes.get(j).setSelected(j == z);
-                    VbUi.restyle(sizes.get(j));
-                }
-            });
-            sizes.add(t);
-            sizeRow.addView(t, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        }
-        col.addView(sizeRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 8), 0, 0));
+        choiceRow(chipRow(col, "SIZE", 12), new String[]{"S", "M", "L", "XL"}, Vb.prefs().getInt("sub_size", 1), z -> {
+            Vb.prefs().edit().putInt("sub_size", z).apply();
+            applySubs();
+        }, new ArrayList<>());
 
-        LinearLayout timeRow = new LinearLayout(this);
-        TextView earlier = VbUi.pill(this, "Earlier  −0.5 s");
+        LinearLayout timeRow = chipRow(col, "TIMING", 12);
+        TextView earlier = chip("−0.5 s");
         earlier.setOnClickListener(v -> moveSubs(-500));
-        TextView later = VbUi.pill(this, "Later  +0.5 s");
+        addChip(timeRow, earlier);
+        subTimeValue = VbUi.label(this, "", 13, Color.WHITE, true);
+        subTimeValue.setGravity(Gravity.CENTER);
+        timeRow.addView(subTimeValue, VbUi.lp(dp(64), -2, 0, 0, dp(6), 0));
+        TextView later = chip("+0.5 s");
         later.setOnClickListener(v -> moveSubs(500));
-        TextView reset = VbUi.pill(this, "Reset");
+        addChip(timeRow, later);
+        TextView reset = chip("Reset");
         reset.setOnClickListener(v -> moveSubs(-subOffset));
-        timeRow.addView(earlier, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        timeRow.addView(later, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        timeRow.addView(reset);
-        col.addView(timeRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 10), 0, 0));
+        addChip(timeRow, reset);
 
-        LinearLayout fileRow = new LinearLayout(this);
-        TextView otherEn = VbUi.pill(this, "Another English file");
+        LinearLayout srcRow = chipRow(col, "SOURCE", 12);
+        TextView otherEn = chip("Next English");
         otherEn.setOnClickListener(v -> otherFile(VbSubs.EN));
-        TextView otherFa = VbUi.pill(this, "Another Persian file");
+        addChip(srcRow, otherEn);
+        TextView otherFa = chip("Next فارسی");
         otherFa.setOnClickListener(v -> otherFile(VbSubs.FA));
-        fileRow.addView(otherEn, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 8), 0));
-        fileRow.addView(otherFa);
-        col.addView(fileRow, VbUi.lp(-2, -2, 0, VbUi.dp(this, 10), 0, 0));
-
+        addChip(srcRow, otherFa);
         if (!subHasOwn && prepared && !subLoading) {
             // This stream has no subtitles to time anything by: offer a server that does.
-            TextView other = VbUi.pill(this, "Play from a server with subtitles");
+            TextView other = chip("Server with subtitles");
             other.setOnClickListener(v -> {
                 if (subDialog != null) subDialog.dismiss();
                 serverWithSubs();
             });
-            col.addView(other, VbUi.lp(-2, -2, 0, VbUi.dp(this, 12), 0, 0));
+            LinearLayout r2 = new LinearLayout(this);
+            addChip(r2, other);
+            col.addView(r2, VbUi.lp(-2, -2, 0, dp(8), 0, 0));
         }
 
-        subInfo = VbUi.label(this, "", 14, VbUi.DIM, false);
-        col.addView(subInfo, VbUi.lp(-2, -2, 0, VbUi.dp(this, 12), 0, 0));
+        subInfo = VbUi.label(this, "", 12, VbUi.DIM, false);
+        subInfo.setLineSpacing(0, 1.15f);
+        col.addView(subInfo, VbUi.lp(-2, -2, 0, dp(16), 0, 0));
 
         subDialog = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
         subDialog.setContentView(col);
@@ -1324,15 +1362,17 @@ public class VbPlayerActivity extends Activity {
         if (w != null) {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.setDimAmount(0f);
-            w.setGravity(Gravity.TOP | Gravity.RIGHT);
+            w.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+            w.setLayout(dp(360), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
             WindowManager.LayoutParams lp = w.getAttributes();
-            lp.x = VbUi.dp(this, 32);
-            lp.y = VbUi.dp(this, 32);
+            lp.x = dp(36);
             w.setAttributes(lp);
         }
         subDialog.setOnDismissListener(d -> {
             subInfo = null;
-            showControls();
+            subTimeValue = null;
+            subsAside(false);
+            reveal(subBtn);
         });
         subDialog.show();
         refreshSubPanel();
@@ -1486,17 +1526,16 @@ public class VbPlayerActivity extends Activity {
         speedBtn.setValue(sp + "×");
         String srv = serverIdx < 0 ? "…" : Vb.SERVERS.get(serverIdx).name.replaceAll(" \\(.*\\)", "");
         serverBtn.setValue(srv + (nat && natHeight > 0 ? "  " + natHeight + "p" : ""));
+        // Short, so the pill stays small: the panel says the rest.
         String sub;
         if (subMode == 0) sub = "Off";
         else if (!prepared || (subLoading && subEn == null && subFa == null)) sub = "…";
         else if (subEn == null && subFa == null) sub = "None";
         else {
             boolean en = subMode == 1 || subMode == 3, fa = subMode == 2 || subMode == 3;
-            if (fa && subFa == null) sub = "English";
-            else if (en && subEn == null) sub = "فارسی";
-            else sub = SUB_MODES[subMode];
-            boolean checked = (!en || subEn == null || subEn.checked) && (!fa || subFa == null || subFa.checked);
-            if (!checked) sub += " · unchecked";
+            boolean showEn = en && subEn != null || fa && subFa == null;
+            boolean showFa = fa && subFa != null || en && subEn == null;
+            sub = showEn && showFa ? "EN + فا" : showFa ? "فارسی" : "EN";
         }
         subBtn.setValue(sub);
     }
@@ -1987,34 +2026,21 @@ public class VbPlayerActivity extends Activity {
             float g = focus ? GROW : 1f;
             float rad = size / 2 * g;
             float cx = w / 2, cy = top / 2;
-            boolean main = kind == PLAY || kind == PAUSE; // always a white disc
-            int ink = focus || main ? 0xFF05080E : Color.WHITE;
-            // Idle: the icon alone (a text button: a hairline capsule); focused: a solid white shape.
+            boolean main = kind == PLAY || kind == PAUSE; // always on a disc
+            int ink = focus ? 0xFF05080E : Color.WHITE;
+            // Idle: the icon alone (play and text buttons on a soft tinted shape); focused: solid
+            // white. Focus is shown by fill and size only, never by a frame.
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(focus ? Color.WHITE : main ? 0xF2FFFFFF : 0x00FFFFFF);
+            paint.setColor(focus ? Color.WHITE : main ? 0x33FFFFFF : kind == TEXT ? 0x1FFFFFFF : 0x00FFFFFF);
             if (kind == TEXT) {
                 float hw = capsule() * g / 2;
                 r.set(cx - hw, cy - rad, cx + hw, cy + rad);
                 c.drawRoundRect(r, rad, rad, paint);
-                if (!focus) {
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(density);
-                    paint.setColor(0x59FFFFFF);
-                    c.drawRoundRect(r, rad, rad, paint);
-                    paint.setStyle(Paint.Style.FILL);
-                }
                 value.setColor(ink);
                 Paint.FontMetrics fm = value.getFontMetrics();
                 c.drawText(val, cx, cy - (fm.ascent + fm.descent) / 2, value);
             } else {
                 c.drawCircle(cx, cy, rad, paint);
-                if (focus && main) { // play has no other way to show focus: an accent ring
-                    paint.setStyle(Paint.Style.STROKE);
-                    paint.setStrokeWidth(3 * density);
-                    paint.setColor(VbUi.ACCENT);
-                    c.drawCircle(cx, cy, rad + 4 * density, paint);
-                    paint.setStyle(Paint.Style.FILL);
-                }
                 drawIcon(c, cx, cy, rad * (main ? 0.95f : 1.1f), ink);
             }
             if (!focus) return; // only the focused button says what it is

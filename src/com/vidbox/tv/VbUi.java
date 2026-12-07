@@ -115,7 +115,7 @@ final class VbUi {
             t.setBackground(round(Color.WHITE, r, 0, 0));
             t.setTextColor(BG);
         } else if (t.isSelected()) {
-            t.setBackground(round(0x3338BDF8, r, dp(t.getContext(), 1), ACCENT));
+            t.setBackground(round(0x4038BDF8, r, 0, 0));
             t.setTextColor(ACCENT);
         } else {
             t.setBackground(round(0x14FFFFFF, r, 0, 0));
