@@ -208,7 +208,7 @@ public class VbBrowseActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        VbUpdate.check(this, version);
+        VbNews.show(this, () -> VbUpdate.check(this, version));
     }
 
     @Override

@@ -239,7 +239,7 @@ final class VbUi {
      * title in bold, an optional note under it, and one button per option ({@code current} is drawn
      * as chosen and focused first; -1 for none, the first option is focused).
      */
-    static android.app.Dialog choose(android.app.Activity a, String title, String note, String[] options, int current, final Pick pick) {
+    static android.app.Dialog choose(android.app.Activity a, String title, CharSequence note, String[] options, int current, final Pick pick) {
         final android.app.Dialog d = new android.app.Dialog(a);
         d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
         LinearLayout box = new LinearLayout(a);
@@ -250,7 +250,11 @@ final class VbUi {
         t.setMaxLines(2);
         t.setEllipsize(TextUtils.TruncateAt.END);
         box.addView(t);
-        if (note != null && note.length() > 0) box.addView(label(a, note, 14, DIM, false), lp(-2, -2, 0, dp(a, 4), 0, 0));
+        if (note != null && note.length() > 0) {
+            TextView n = label(a, "", 14, DIM, false);
+            n.setText(note);
+            box.addView(n, lp(-2, -2, 0, dp(a, 4), 0, 0));
+        }
         LinearLayout list = new LinearLayout(a);
         list.setOrientation(LinearLayout.VERTICAL);
         TextView first = null;
@@ -293,6 +297,19 @@ final class VbUi {
         final TextView to = first;
         if (to != null) to.post(to::requestFocus);
         return d;
+    }
+
+    /** Lines as a bulleted list for {@link #choose}; a long line goes on under its own text. */
+    static CharSequence bullets(Context c, java.util.List<String> lines) {
+        android.text.SpannableStringBuilder out = new android.text.SpannableStringBuilder();
+        for (String s : lines) {
+            if (out.length() > 0) out.append('\n');
+            int from = out.length();
+            out.append(s);
+            out.setSpan(new android.text.style.BulletSpan(dp(c, 10), ACCENT), from, out.length(), 0);
+        }
+        out.setSpan(new android.text.style.ForegroundColorSpan(TEXT), 0, out.length(), 0);
+        return out;
     }
 
     // ---------------------------------------------------------------- poster cards

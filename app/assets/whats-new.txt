@@ -1,0 +1,6 @@
+# What this update brings, shown to viewers. Rewrite it with every push that changes the app.
+# One to five short lines, plain words, nothing technical; for tiny things: Small bug fixes.
+# Lines starting with # are not shown. Set the date too (it lets the same line be used twice in a row).
+# 2026-12-24
+Watch now asks before it updates, and shows you what is new first.
+After every update, Watch tells you what changed.

@@ -27,8 +27,10 @@ src/com/vidbox/tv/
   VbSync.java               lays subtitle lines against the sound: does this file belong, and where
   VbSubAuto.java            chooses the subtitles for what is playing
   VbUpdate.java             self-update
+  VbNews.java               "Watch was updated" with what is new, once after each update
 .github/workflows/build-apk.yml   builds, signs and publishes every push to main
 .github/scripts/progress.sh       the "build progress" status on the commit
+.github/scripts/notes.sh          checks and publishes the what's-new lines
 web/                        companion web portal
 ```
 
@@ -182,12 +184,28 @@ signed with the same key as the copy it replaces, so without those secrets the w
 a throwaway key and warns that the build cannot update an installed app.
 
 The app reads `version.json` from `main` each time its main screen comes to the front (at most
-every three minutes). When it names a newer build the app downloads and installs it without
-asking, behind a box that shows the download's progress, and only while the main screen is in
-front, never during a film. The first time, Android shows its own confirmation and asks to allow
+every three minutes). When it names a newer build the app shows what is new in it and asks: Update
+or Later (it asks again after an hour). On Update it downloads and installs it behind a box that
+shows the progress, and only while the main screen is there, never during a film. The first time, Android shows its own confirmation and asks to allow
 this app to install apps; after that it is silent. Installing closes the app, and Android does not
 let it reopen itself, so the box says to open it again. The installed version
 is shown at the right end of the tab bar. A local `dev` build never updates itself.
+
+### What's new
+
+Every update tells viewers what it brings: the update question shows the lines of
+`app/assets/whats-new.txt` (as `notes` in `version.json`) before installing, and the first time Watch
+is opened after an update, however it was installed, it shows them once (`VbNews.java`; a fresh
+install shows nothing). **Rewrite that file with every push that changes the app:**
+
+- one to five short lines in plain English, about what viewers will notice, nothing technical;
+- always at least one; when there is nothing worth telling, "Small bug fixes.";
+- only what is new since the last release;
+- set the date in the `#` line as well, so that the same line can be used twice in a row.
+
+If `src`, `app` or `libs` changed since the last release and the file did not, the workflow stops at
+its first step and publishes nothing (`.github/scripts/notes.sh`). A push of the notes alone does
+not publish.
 
 ## Icon and TV tile
 

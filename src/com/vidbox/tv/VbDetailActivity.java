@@ -175,6 +175,14 @@ public class VbDetailActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        // A title opened straight from the home screen may be the first thing seen after an update;
+        // one asked to play at once leaves the news for later.
+        if (!getIntent().getBooleanExtra("play", false)) VbNews.show(this, null);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (item == null) return;

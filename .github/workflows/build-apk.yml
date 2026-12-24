@@ -6,6 +6,7 @@ on:
     paths-ignore:
       - '**.md'
       - '.gitignore'
+      - 'app/assets/whats-new.txt'
   workflow_dispatch:
 
 concurrency:
@@ -32,6 +33,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # Watch tells its viewers what each update brings: no release of changed app code without
+      # new lines in whats-new.txt.
+      - name: Check the what's-new lines
+        run: .github/scripts/notes.sh check app/assets/whats-new.txt src app libs
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -91,12 +97,14 @@ jobs:
 
       - name: Generate Version Manifest
         run: |
+          NOTES="$(.github/scripts/notes.sh json app/assets/whats-new.txt)"
           cat > version.json <<EOF
           {
             "version_code": ${{ steps.build_apk.outputs.vc }},
             "version_name": "${{ steps.build_apk.outputs.vn }}",
             "apk_url": "https://github.com/${{ github.repository }}/releases/download/latest/VidboxTV.apk",
-            "release_url": "https://github.com/${{ github.repository }}/releases/tag/v${{ steps.build_apk.outputs.vn }}"
+            "release_url": "https://github.com/${{ github.repository }}/releases/tag/v${{ steps.build_apk.outputs.vn }}",
+            "notes": ${NOTES}
           }
           EOF
           cat version.json
