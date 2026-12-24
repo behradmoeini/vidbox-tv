@@ -91,6 +91,10 @@ order. On Play:
    stream, a clip under two minutes, or one shorter than 60% of the title's runtime is refused; the
    rendition the screen can show is found; the start of a piece is downloaded, to see that it is
    video a player can read (some servers wrap theirs in a picture file) and how fast it comes.
+   Then it is **listened to** (`VbAudio.listen`): a piece from inside the film is decoded, and a
+   stream with no sound track, or one silent in three places, is refused (some servers' playlists
+   carry the picture alone). The player checks once more that it has sound this TV can play. A
+   stream without sound is only played when no server has one with it.
 3. **The first stream that passes plays**, in ExoPlayer (Media3, `libs/`), with the headers its
    page sent. On the test device a film starts 6 to 9 s after Play. Scouting goes on until one
    more good stream is in hand as a spare.

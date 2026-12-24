@@ -81,6 +81,134 @@ final class VbAudio {
         }
     }
 
+    /** What listening to a stream found. UNKNOWN: it could not be told from here; the player will see. */
+    enum Heard { SOUND, NO_TRACK, SILENT, UNKNOWN }
+
+    /** Louder than this (of 32767) is sound; an empty track is all zeros or within a hair of it. */
+    private static final int QUIET = 33;
+
+    /**
+     * Does the stream have sound? A piece from inside the film is decoded and listened to. A
+     * film can be still for a moment, so it is called silent only when three places all are.
+     */
+    static Heard listen(final VbHls.Stream s) {
+        if (!s.hls) {
+            // One file: the device reads it from its address, which can take long; not worth waiting for.
+            Future<Heard> f = LISTEN.submit(() -> loudest(s.url, s.headers, true));
+            try {
+                return f.get(6, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception e) {
+                return Heard.UNKNOWN;
+            }
+        }
+        Heard last = Heard.UNKNOWN;
+        for (double at : new double[]{0.35, 0.6, 0.15}) {
+            File f = null;
+            try {
+                VbHls.Playlist p = s.playedSound();
+                if (p.unreadable || p.segs.isEmpty()) return Heard.UNKNOWN;
+                VbHls.Seg g = p.segs.get((int) (p.segs.size() * at));
+                f = File.createTempFile("vblisten", ".bin", Vb.cacheFile(".").getCanonicalFile());
+                try (OutputStream out = new FileOutputStream(f)) {
+                    if (p.initUrl != null) out.write(VbHls.bytes(p.initUrl, s.headers, p.initOff, p.initLen, 4_000_000));
+                    out.write(piece(s, g));
+                }
+                last = loudest(f.getPath(), null, false);
+                if (last != Heard.SILENT) return last;
+            } catch (Throwable e) {
+                Log.i(TAG, "listening: " + e);
+                return Heard.UNKNOWN;
+            } finally {
+                if (f != null) f.delete();
+            }
+        }
+        return last;
+    }
+
+    private static final ExecutorService LISTEN = Executors.newCachedThreadPool();
+
+    /** Up to eight seconds of the sound in {@code source}; stops at the first that can be heard. */
+    private static Heard loudest(String source, java.util.Map<String, String> headers, boolean inside) throws Exception {
+        MediaExtractor ex = new MediaExtractor();
+        MediaCodec codec = null;
+        try {
+            if (headers != null) ex.setDataSource(source, headers);
+            else ex.setDataSource(source);
+            MediaFormat fmt = null;
+            for (int i = 0; i < ex.getTrackCount() && fmt == null; i++) {
+                String mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+                if (mime != null && mime.startsWith("audio/")) {
+                    fmt = ex.getTrackFormat(i);
+                    ex.selectTrack(i);
+                }
+            }
+            if (fmt == null) return ex.getTrackCount() == 0 ? Heard.UNKNOWN : Heard.NO_TRACK;
+            if (inside && fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                ex.seekTo((long) (fmt.getLong(MediaFormat.KEY_DURATION) * 0.35), MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+            }
+            try {
+                codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));
+            } catch (Exception e) {
+                return Heard.UNKNOWN; // no decoder here, but the TV may hand it on to a sound system
+            }
+            codec.configure(fmt, null, null, 0);
+            codec.start();
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean inDone = false, floats = false, any = false;
+            long first = -1;
+            int idle = 0;
+            while (true) {
+                if (!inDone) {
+                    int in = codec.dequeueInputBuffer(5_000);
+                    if (in >= 0) {
+                        ByteBuffer b = codec.getInputBuffer(in);
+                        int n = b == null ? -1 : ex.readSampleData(b, 0);
+                        long t = ex.getSampleTime();
+                        if (first < 0) first = t;
+                        if (n < 0 || t - first > 8_000_000) {
+                            codec.queueInputBuffer(in, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            inDone = true;
+                        } else {
+                            codec.queueInputBuffer(in, 0, n, t, 0);
+                            ex.advance();
+                        }
+                    }
+                }
+                int out = codec.dequeueOutputBuffer(info, 5_000);
+                if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    MediaFormat of = codec.getOutputFormat();
+                    floats = of.containsKey("pcm-encoding") && of.getInteger("pcm-encoding") == 4;
+                } else if (out >= 0) {
+                    idle = 0;
+                    ByteBuffer b = codec.getOutputBuffer(out);
+                    if (b != null && info.size > 0) {
+                        any = true;
+                        b.position(info.offset).limit(info.offset + info.size);
+                        b.order(ByteOrder.nativeOrder());
+                        if (floats) {
+                            java.nio.FloatBuffer fb = b.asFloatBuffer();
+                            while (fb.hasRemaining()) if (Math.abs(fb.get()) * 32767 > QUIET) return Heard.SOUND;
+                        } else {
+                            java.nio.ShortBuffer sb = b.asShortBuffer();
+                            while (sb.hasRemaining()) if (Math.abs((int) sb.get()) > QUIET) return Heard.SOUND;
+                        }
+                    }
+                    codec.releaseOutputBuffer(out, false);
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                } else if (inDone && ++idle > 200) {
+                    break;
+                }
+            }
+            return any ? Heard.SILENT : Heard.UNKNOWN;
+        } finally {
+            try {
+                if (codec != null) codec.release();
+            } catch (Exception ignored) {
+            }
+            ex.release();
+        }
+    }
+
     private static byte[] piece(VbHls.Stream s, VbHls.Seg g) throws Exception {
         byte[] d = VbHls.bytes(g.url, s.headers, g.off, g.len, 60_000_000);
         if (g.keyUrl == null) return d;

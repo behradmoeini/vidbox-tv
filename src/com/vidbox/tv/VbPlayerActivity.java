@@ -428,6 +428,8 @@ public class VbPlayerActivity extends Activity {
         races = 0;
         lagSwitches = 0;
         everPlayed = false;
+        muteCand = null;
+        muteAllowed = false;
         dropSpares();
         if (probe != null && !probe.isEmpty()) {
             loud = true;
@@ -555,7 +557,8 @@ public class VbPlayerActivity extends Activity {
                 VbHls.Stream st = null;
                 String why = null;
                 try {
-                    st = VbHls.check(url, h, hls, runtimeMin, screenH());
+                    // Listened to when it was found; one kept by an older version was not.
+                    st = o.optBoolean("heard") ? VbHls.check(url, h, hls, runtimeMin, screenH()) : checkAndListen(url, h, hls);
                 } catch (Throwable e) {
                     why = String.valueOf(e.getMessage());
                 }
@@ -581,6 +584,32 @@ public class VbPlayerActivity extends Activity {
         }
     }
 
+    /** Background: {@link VbHls#check}, and then a listen: a stream without sound is not one to play. */
+    private VbHls.Stream checkAndListen(String url, Map<String, String> h, boolean hls) throws Exception {
+        VbHls.Stream st = VbHls.check(url, h, hls, runtimeMin, screenH());
+        long t0 = System.currentTimeMillis();
+        VbAudio.Heard heard = VbAudio.listen(st);
+        Log.i(TAG, "listening: " + heard + " in " + (System.currentTimeMillis() - t0) + " ms");
+        if (heard == VbAudio.Heard.NO_TRACK || heard == VbAudio.Heard.SILENT) {
+            VbHls.Refused r = new VbHls.Refused(heard == VbAudio.Heard.SILENT ? "its sound is silent" : "it has no sound", false);
+            r.mute = st;
+            throw r;
+        }
+        return st;
+    }
+
+    /** A stream with no sound, played only when every server has been tried and nothing better is there. */
+    private Cand muteCand;
+    private boolean muteAllowed;
+
+    private void keepMute(int server, VbHls.Stream st) {
+        if (muteCand != null && grade(muteCand.st) >= grade(st)) return;
+        muteCand = new Cand();
+        muteCand.server = server;
+        muteCand.st = st;
+        muteCand.subFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
+    }
+
     /** The height of the screen in picture lines: a sharper rendition than that is never played. */
     private int screenH() {
         android.util.DisplayMetrics m = getResources().getDisplayMetrics();
@@ -597,7 +626,7 @@ public class VbPlayerActivity extends Activity {
             JSONObject h = new JSONObject();
             for (Map.Entry<String, String> e : c.st.headers.entrySet()) h.put(e.getKey(), e.getValue());
             Vb.prefs().edit().putString(streamKey(), new JSONObject().put("server", Vb.SERVERS.get(c.server).name).put("url", c.st.url)
-                    .put("hls", c.st.hls).put("headers", h).put("at", System.currentTimeMillis()).toString()).apply();
+                    .put("hls", c.st.hls).put("heard", true).put("headers", h).put("at", System.currentTimeMillis()).toString()).apply();
         } catch (Exception ignored) {
         }
     }
@@ -855,15 +884,21 @@ public class VbPlayerActivity extends Activity {
                 CHECK.execute(() -> {
                     VbHls.Stream st = null;
                     String why = null;
+                    VbHls.Stream mute = null;
                     try {
                         @SuppressWarnings("unchecked") Map<String, String> h = (Map<String, String>) found[2];
-                        st = VbHls.check((String) found[0], h, (Boolean) found[1], runtimeMin, screenH());
+                        st = checkAndListen((String) found[0], h, (Boolean) found[1]);
                     } catch (Throwable e) {
+                        if (e instanceof VbHls.Refused) mute = ((VbHls.Refused) e).mute;
                         why = e instanceof VbHls.Refused ? e.getMessage() : String.valueOf(e);
                     }
                     final VbHls.Stream got = st;
                     final String w = why;
-                    Vb.MAIN.post(() -> checked(got, w));
+                    final VbHls.Stream silent = mute;
+                    Vb.MAIN.post(() -> {
+                        if (silent != null && race == raceId) keepMute(server, silent);
+                        checked(got, w);
+                    });
                 });
             });
         }
@@ -912,6 +947,16 @@ public class VbPlayerActivity extends Activity {
         if (why != null && serverIdx >= 0 && probe == null) Vb.serverResult(serverIdx, false, 0);
         if (why != null) Log.i(TAG, "server " + (serverIdx < 0 ? "?" : Vb.SERVERS.get(serverIdx).name) + " skipped: " + why);
         if (probe != null && why != null) Log.i(TAG, "PROBE " + probe + " FAIL " + why);
+        if (order.isEmpty() && muteCand != null && !muteAllowed) {
+            Log.i(TAG, "nothing with sound anywhere: playing the one without");
+            Cand c = muteCand;
+            muteCand = null;
+            muteAllowed = true;
+            loud = false;
+            closePage();
+            play(c);
+            return;
+        }
         if (order.isEmpty()) {
             failed = true;
             prepared = false;
@@ -1248,7 +1293,8 @@ public class VbPlayerActivity extends Activity {
         exo.setVideoSurfaceView(surface);
         surface.setVisibility(View.VISIBLE);
         MediaItem mi = new MediaItem.Builder().setUri(url).setMimeType(hls ? MimeTypes.APPLICATION_M3U8 : null).build();
-        MediaSource src = hls ? new HlsMediaSource.Factory(http).setAllowChunklessPreparation(true).createMediaSource(mi)
+        // Not "chunkless": that trusts the playlist, and drops sound the playlist forgets to mention.
+        MediaSource src = hls ? new HlsMediaSource.Factory(http).setAllowChunklessPreparation(false).createMediaSource(mi)
                 : new ProgressiveMediaSource.Factory(http).createMediaSource(mi);
         exo.addListener(new Player.Listener() {
             @Override
@@ -1268,6 +1314,12 @@ public class VbPlayerActivity extends Activity {
                         }
                         releaseNative();
                         natAsked = 0;
+                        return;
+                    }
+                    if (!muteAllowed && !exo.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_AUDIO)) {
+                        // No sound in it, or a kind this TV cannot play.
+                        if (!loud && current != null) keepMute(current.server, current.st);
+                        nativeFailed(gen, "no sound this device can play");
                         return;
                     }
                     nativeReady();
@@ -1335,8 +1387,10 @@ public class VbPlayerActivity extends Activity {
             everPlayed = true;
             races = 0;
             playingSince = System.currentTimeMillis();
-            Vb.titleServer(item.type, item.id, serverIdx);
-            keepStream(current);
+            if (!muteAllowed) {
+                Vb.titleServer(item.type, item.id, serverIdx);
+                keepStream(current);
+            }
             if (probeFlags.contains("x")) {
                 final Cand was = current;
                 Vb.MAIN.postDelayed(() -> {

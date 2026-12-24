@@ -77,6 +77,16 @@ final class VbHls {
             return mbps == 0 || needMbps == 0 || mbps >= needMbps * 1.5;
         }
 
+        /**
+         * The pieces the player will take the sound from: a rendition of its own, else the
+         * picture's. (Not {@link #soundList}'s lightest one: a server's renditions can differ in
+         * whether they carry sound at all.)
+         */
+        Playlist playedSound() throws Exception {
+            for (Rendition r : audio) if (r.url != null) return soundList();
+            return top;
+        }
+
         synchronized Playlist soundList() throws Exception {
             if (soundList != null) return soundList;
             String u = null;
@@ -107,6 +117,8 @@ final class VbHls {
     static final class Refused extends Exception {
         /** A short clip in front of the film: the page will ask for the film next. */
         final boolean advert;
+        /** Good but for its sound, which is missing: kept in case nothing else is found. */
+        Stream mute;
 
         Refused(String why, boolean advert) {
             super(why);
