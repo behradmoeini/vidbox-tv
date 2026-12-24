@@ -1,6 +1,7 @@
 {
-  "version_code": 1025,
-  "version_name": "1.0.25",
+  "version_code": 1026,
+  "version_name": "1.0.26",
   "apk_url": "https://github.com/behradmoeini/vidbox-tv/releases/download/latest/VidboxTV.apk",
-  "release_url": "https://github.com/behradmoeini/vidbox-tv/releases/tag/v1.0.25"
+  "release_url": "https://github.com/behradmoeini/vidbox-tv/releases/tag/v1.0.26",
+  "notes": ["Watch now asks before it updates, and shows you what is new first.","After every update, Watch tells you what changed."]
 }
