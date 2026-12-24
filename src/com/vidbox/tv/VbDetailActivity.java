@@ -1,7 +1,6 @@
 package com.vidbox.tv;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
@@ -25,8 +24,8 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * One film or series: poster, facts, overview, the buttons (play or resume, start over, watchlist,
- * server), and underneath either the seasons and episodes of a series or more films like this one.
+ * One film or series: poster, facts, overview, the buttons (play or resume, start over,
+ * watchlist), and underneath either the seasons and episodes of a series or more films like this one.
  *
  * Exported, so a launcher can open a title directly: extras {@code id} (TMDB id) and {@code type}
  * ("movie" or "tv"); {@code play=true} starts playing at once.
@@ -40,9 +39,10 @@ public class VbDetailActivity extends Activity {
     private int season = -1, seasonGen;
 
     private ImageView poster;
-    private TextView title, info, overview, play, restart, watch, server;
+    private TextView title, info, overview, play, restart, watch;
     private LinearLayout col, seasonRow, similarLine;
     private ListView list;
+    private VbUi.Strip similarStrip;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -116,9 +116,6 @@ public class VbDetailActivity extends Activity {
             refreshButtons();
         });
         buttons.addView(watch, VbUi.lp(-2, -2, 0, 0, VbUi.dp(this, 10), 0));
-        server = VbUi.pill(this, "");
-        server.setOnClickListener(v -> pickServer());
-        buttons.addView(server);
         col.addView(buttons, VbUi.lp(-1, -2, 0, 0, 0, VbUi.dp(this, 14)));
 
         if (isShow) {
@@ -134,6 +131,7 @@ public class VbDetailActivity extends Activity {
             col.addView(seasonClip, VbUi.lp(-1, -2, 0, 0, 0, VbUi.dp(this, 8)));
 
             list = new ListView(this);
+            VbUi.noWash(list);
             list.setDivider(null);
             list.setVerticalScrollBarEnabled(false);
             // The ring is drawn only while the list has focus, so two things never look focused at once.
@@ -153,17 +151,14 @@ public class VbDetailActivity extends Activity {
             TextView head = VbUi.label(this, "More like this", 18, VbUi.TEXT, true);
             head.setTag("similar");
             col.addView(head, VbUi.lp(-2, -2, 0, VbUi.dp(this, 6), 0, 0));
-            HorizontalScrollView hs = new HorizontalScrollView(this);
-            hs.setHorizontalScrollBarEnabled(false);
-            hs.setClipToPadding(false);
-            hs.setClipChildren(false);
+            similarStrip = new VbUi.Strip(this);
             similarLine = new LinearLayout(this);
             similarLine.setPadding(VbUi.dp(this, 8), VbUi.dp(this, 12), VbUi.dp(this, 8), VbUi.dp(this, 12));
             similarLine.setClipToPadding(false);
             similarLine.setClipChildren(false);
-            hs.addView(similarLine);
-            col.addView(hs, new LinearLayout.LayoutParams(-1, -2));
-            VbUi.gone(head, true);
+            similarStrip.addView(similarLine);
+            col.addView(similarStrip, new LinearLayout.LayoutParams(-1, -2));
+            head.setVisibility(View.INVISIBLE); // keeps its place: what is under it is measured from it
         }
         setContentView(root);
         refreshButtons();
@@ -254,8 +249,6 @@ public class VbDetailActivity extends Activity {
 
     private void refreshButtons() {
         watch.setText(Vb.isInWatchlist(item.id, item.type) ? "✓  In watchlist" : "+  Add to watchlist");
-        int pin = Vb.pinnedServer();
-        server.setText("Server: " + (pin < 0 ? "Automatic" : Vb.SERVERS.get(pin).name));
         if (!isShow) {
             long pos = Vb.position(Vb.playKey(item.type, item.id, 0, 0));
             play.setText(pos > 0 ? "▶  Resume from " + Vb.time(pos) : "▶  Play");
@@ -267,20 +260,6 @@ public class VbDetailActivity extends Activity {
         int[] e = primaryEpisode();
         long pos = Vb.position(Vb.playKey(item.type, item.id, e[0], e[1]));
         play.setText((pos > 0 ? "▶  Resume " : "▶  Play ") + "S" + e[0] + " E" + e[1]);
-    }
-
-    private void pickServer() {
-        String[] names = new String[Vb.SERVERS.size() + 1];
-        names[0] = "Automatic (the one working best now)";
-        for (int i = 1; i < names.length; i++) names[i] = Vb.SERVERS.get(i - 1).name;
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Play from")
-                .setSingleChoiceItems(names, Vb.pinnedServer() + 1, (d, which) -> {
-                    d.dismiss();
-                    Vb.pinServer(which - 1);
-                    refreshButtons();
-                })
-                .show();
     }
 
     // ---------------------------------------------------------------- series
@@ -336,14 +315,17 @@ public class VbDetailActivity extends Activity {
         // What is left under the buttons decides the card size, so the row never runs off the screen.
         col.post(() -> {
             View head = col.findViewWithTag("similar");
-            int h = Math.min(VbUi.dp(this, 170), col.getHeight() - head.getTop() - VbUi.dp(this, 90));
+            int h = Math.min(VbUi.dp(this, 170), col.getHeight() - head.getTop() - VbUi.dp(this, 92));
             if (h < VbUi.dp(this, 90) || detail.similar.isEmpty()) return;
             int w = h * 2 / 3;
             for (final Vb.Item it : detail.similar) {
                 View card = VbUi.card(this, h);
-                VbUi.bind(card, it, w, false, null);
+                VbUi.bind(card, it, w, false, null, false);
                 card.setFocusable(true);
-                card.setOnFocusChangeListener(VbUi::focus);
+                card.setOnFocusChangeListener((v, has) -> {
+                    VbUi.focus(v, has);
+                    if (has) similarStrip.reveal(v);
+                });
                 card.setOnClickListener(v -> {
                     try {
                         startActivity(new Intent(this, VbDetailActivity.class).putExtra("item_json", it.toJson().toString()));
@@ -394,6 +376,14 @@ public class VbDetailActivity extends Activity {
         }
         if (getIntent().hasExtra("probe")) i.putExtra("probe", getIntent().getStringExtra("probe"));
         startActivity(i);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent e) {
+        // At the end of a row Left/Right stay put; only Up/Down change rows.
+        if (seasonRow != null && VbUi.keepIn(seasonRow, e)) return true;
+        if (similarLine != null && VbUi.keepIn(similarLine, e)) return true;
+        return super.dispatchKeyEvent(e);
     }
 
     private final class Rows extends BaseAdapter {

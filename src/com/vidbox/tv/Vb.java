@@ -724,6 +724,22 @@ public final class Vb {
         return list;
     }
 
+    /** Take a title out of "Continue watching", with where it was left off (episodes keep their marks). */
+    public static synchronized void forgetRecent(Item it) {
+        if (it == null || prefs == null) return;
+        try {
+            String key = "prog_" + it.type + "_" + it.id;
+            JSONArray old = new JSONArray(prefs.getString("recent_keys", "[]")), kept = new JSONArray();
+            for (int i = 0; i < old.length(); i++) if (!key.equals(old.optString(i))) kept.put(old.optString(i));
+            SharedPreferences.Editor e = prefs.edit().putString("recent_keys", kept.toString()).remove(key);
+            String at = playKey(it.type, it.id, it.season, it.episode);
+            if (TYPE_TV.equals(it.type)) e.remove("last_" + it.id);
+            if (position(at) > 0) e.remove("pos_" + at).remove("dur_" + at);
+            e.apply();
+        } catch (Exception ignored) {
+        }
+    }
+
     // ---------------------------------------------------------------- watchlist
 
     public static synchronized boolean isInWatchlist(long id, String type) {
@@ -762,18 +778,6 @@ public final class Vb {
     // ---------------------------------------------------------------- stream server choice
 
     /** Index in {@link #SERVERS} of the server the viewer pinned, or -1 for "automatic". */
-    public static int pinnedServer() {
-        String name = prefs == null ? null : prefs.getString("server_pin", null);
-        for (int i = 0; i < SERVERS.size(); i++) if (SERVERS.get(i).name.equals(name)) return i;
-        return -1;
-    }
-
-    public static void pinServer(int index) {
-        if (prefs == null) return;
-        if (index < 0) prefs.edit().remove("server_pin").apply();
-        else prefs.edit().putString("server_pin", SERVERS.get(index).name).apply();
-    }
-
     private static final long FAIL_MEMORY_MS = 6 * 60 * 60_000L;
 
     /** Record how a server did: it played after {@code startMs}, or it gave nothing. */
@@ -880,7 +884,7 @@ public final class Vb {
     }
 
     /**
-     * The servers in the order to try them now: the pinned one first if there is one, then those
+     * The servers in the order to try them now: those
      * that have not been failing, ranked by {@link #serverPenalty} (smooth, then sharp, then with
      * subtitles of their own); list order breaks ties; ones never tried keep their list order
      * after the proven ones.
@@ -889,13 +893,52 @@ public final class Vb {
         List<Integer> out = new ArrayList<>();
         for (int i = 0; i < SERVERS.size(); i++) out.add(i);
         if (prefs == null) return out;
-        final int pin = pinnedServer();
         final boolean subsWanted = prefs.getInt("sub_mode", 2) != 0;
         final long[] rank = new long[out.size()];
         for (int i = 0; i < rank.length; i++) {
             String n = SERVERS.get(i).name;
             // Failing lately puts it after every working one; then smooth, sharp, with subtitles.
-            rank[i] = i == pin ? -1 : recentFails(n) * 1_000_000L + serverPenalty(n, subsWanted) + i;
+            rank[i] = recentFails(n) * 1_000_000L + serverPenalty(n, subsWanted) + i;
+        }
+        Collections.sort(out, (a, b) -> Long.compare(rank[a], rank[b]));
+        return out;
+    }
+
+    /** Remember whether a server's page gave its stream away on its own, with nothing clicked or played. */
+    public static void serverSilent(int index, boolean gave) {
+        if (prefs == null || index < 0) return;
+        String n = SERVERS.get(index).name;
+        prefs.edit().putInt("srv_sil_" + n, gave ? 1 : 0).putLong("srv_silat_" + n, System.currentTimeMillis()).apply();
+    }
+
+    /** Remember the server a title last played from: its other episodes are usually there too. */
+    public static void titleServer(String type, long id, int index) {
+        if (prefs == null || index < 0) return;
+        prefs.edit().putString("win_" + type + "_" + id, SERVERS.get(index).name).apply();
+    }
+
+    /**
+     * The servers in the order to look at them when a film is started: the one this title last
+     * played from, then those that have given their stream away before (best first, by
+     * {@link #serverPenalty}), then the ones never looked at, in list order, then those that
+     * gave nothing last time (after a day they count as never looked at again), and last the
+     * ones that failed in the last hours.
+     */
+    public static List<Integer> scoutOrder(String type, long id) {
+        List<Integer> out = new ArrayList<>();
+        for (int i = 0; i < SERVERS.size(); i++) out.add(i);
+        if (prefs == null) return out;
+        final String won = prefs.getString("win_" + type + "_" + id, "");
+        final boolean subsWanted = prefs.getInt("sub_mode", 2) != 0;
+        final long now = System.currentTimeMillis();
+        final long[] rank = new long[out.size()];
+        for (int i = 0; i < rank.length; i++) {
+            String n = SERVERS.get(i).name;
+            int sil = now - prefs.getLong("srv_silat_" + n, 0) < 24 * 3600_000L || prefs.getInt("srv_sil_" + n, -1) == 1
+                    ? prefs.getInt("srv_sil_" + n, -1) : -1;
+            long r = sil == 1 ? serverPenalty(n, subsWanted) : sil < 0 ? 1_000_000L : 2_000_000L;
+            r += recentFails(n) * 3_000_000L + i;
+            rank[i] = n.equals(won) && recentFails(n) == 0 ? -1 : r;
         }
         Collections.sort(out, (a, b) -> Long.compare(rank[a], rank[b]));
         return out;

@@ -1,7 +1,6 @@
 package com.vidbox.tv;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -125,8 +124,10 @@ public class VbPlayerActivity extends Activity {
     private long natAsked;          // when ExoPlayer was given the address (0: not for this page)
     private boolean natBroken;      // ExoPlayer failed on this server's stream: use the page this time
     private String natUrl;
+    private Map<String, String> natHeaders = new HashMap<>();
+    private boolean natIsHls;
     /** Subtitle files the page fetched for this stream: {url, "en"/"fa", Referer}. Its own, so in time. */
-    private final List<String[]> pageSubFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private List<String[]> pageSubFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final java.util.Set<String> natSkip = new java.util.HashSet<>(); // short playlists: adverts
     private int natHeight;
     private TextView natSub;
@@ -140,7 +141,7 @@ public class VbPlayerActivity extends Activity {
     private FrameLayout root;
     private View overlay;
     private TextView title, subtitle, now, total, center;
-    private Ctl playBtn, speedBtn, serverBtn, subBtn;
+    private Ctl playBtn, speedBtn, fixBtn, subBtn;
     private final List<View> row = new ArrayList<>(); // the controls along the bottom, left to right
     private boolean shown = true;
     private static final long HIDE_MS = 4500;
@@ -162,8 +163,6 @@ public class VbPlayerActivity extends Activity {
     private VbSubs.Track subEn, subFa;
     private String subKey;          // the film or episode the fields above belong to
     private boolean subLoading, subLifted;
-    private android.app.Dialog subDialog;
-    private TextView subInfo;
     private float speed = 1f;
     private Ring spinner;
     private Bar bar;
@@ -172,6 +171,8 @@ public class VbPlayerActivity extends Activity {
         if (playing() && seekTarget < 0 && !failed) setShown(false);
     };
     private final Runnable commitSeek = this::commitSeek;
+    private static final long HOLD_STEP_MS = 200;
+    private long heldMs, lastStepAt; // how long the seek key has been down; the last step taken
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
@@ -210,11 +211,14 @@ public class VbPlayerActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
-        speed = Vb.prefs().getFloat("speed", 1f);
+        // Every film starts at normal speed: one kept from before made later films play fast or slow
+        // without anyone asking.
+        speed = 1f;
         subMode = Math.max(0, Math.min(SUB_MODES.length - 1, Vb.prefs().getInt("sub_mode", 2)));
 
         root = new FrameLayout(this);
         root.setFocusable(true);
+        VbUi.noWash(root);
         root.setBackgroundColor(Color.BLACK);
         // The server's page, underneath everything: it has to be laid out and "visible" to run, but
         // it is never seen (the black cover is on top of it) and never gets the remote's keys.
@@ -250,7 +254,7 @@ public class VbPlayerActivity extends Activity {
         center.setBackground(VbUi.round(0xC0000000, VbUi.dp(this, 14), 0, 0));
         center.setVisibility(View.GONE);
         FrameLayout.LayoutParams cl = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
-        cl.topMargin = VbUi.dp(this, 90);
+        cl.topMargin = -VbUi.dp(this, 90); // above the ring: below it is the box of controls
         root.addView(center, cl);
 
         // Controls, as in «شبکه نمایش خانگی» (design "floating bar"): the title in a small box at the
@@ -303,16 +307,17 @@ public class VbPlayerActivity extends Activity {
         transport.setGravity(Gravity.TOP | Gravity.LEFT);
         boolean series = Vb.TYPE_TV.equals(item.type);
         if (series) addCtl(transport, Ctl.PREV, "Previous episode", 48, v -> jump(-1));
-        addCtl(transport, Ctl.BACK10, "Back 10 s", 48, v -> nudge(-1, 0));
+        addCtl(transport, Ctl.BACK10, "Back 10 s", 48, v -> nudge(-1));
         playBtn = addCtl(transport, Ctl.PAUSE, "Pause", 60, v -> toggle());
-        addCtl(transport, Ctl.FWD10, "Forward 10 s", 48, v -> nudge(1, 0));
+        addCtl(transport, Ctl.FWD10, "Forward 10 s", 48, v -> nudge(1));
         if (series) addCtl(transport, Ctl.NEXT, "Next episode", 48, v -> jump(1));
         rowFrame.addView(transport, new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.TOP));
         final LinearLayout extras = new LinearLayout(this);
         extras.setGravity(Gravity.TOP);
-        subBtn = addCtl(extras, Ctl.TEXT, "Subtitles", 48, v -> subtitlePanel());
-        speedBtn = addCtl(extras, Ctl.TEXT, "Speed", 48, v -> nextSpeed());
-        serverBtn = addCtl(extras, Ctl.TEXT, "Server", 48, v -> pickServer());
+        subBtn = addCtl(extras, Ctl.TEXT, "Subtitles", 48, v -> pickSubs());
+        speedBtn = addCtl(extras, Ctl.TEXT, "Speed", 48, v -> pickSpeed());
+        fixBtn = addCtl(extras, Ctl.TEXT, "Something is wrong", 48, v -> problem());
+        fixBtn.setValue("Problem?");
         rowFrame.addView(extras, new FrameLayout.LayoutParams(-2, -2, Gravity.RIGHT | Gravity.TOP));
         LinearLayout.LayoutParams rl = new LinearLayout.LayoutParams(-1, -2);
         rl.topMargin = dp(2);
@@ -377,7 +382,13 @@ public class VbPlayerActivity extends Activity {
         prepared = false;
         closePage(); // also what stops the sound
         releaseNative();
-        if (subDialog != null) subDialog.dismiss();
+        raceId++;
+        racing = false;
+        closeScouts();
+        dropSpares();
+        current = null;
+        if (subAuto != null) subAuto.cancel();
+        subKey = null;
     }
 
     private String key() {
@@ -397,7 +408,7 @@ public class VbPlayerActivity extends Activity {
     /** Start this film or episode from scratch: the preferred server first, then the others in order. */
     private void begin() {
         order.clear();
-        if (probe != null) order.add(Integer.parseInt(probe)); // testing one server: no fallback
+        if (probe != null && !probe.isEmpty()) order.add(Integer.parseInt(probe)); // testing one server: no fallback
         else order.addAll(Vb.serverOrder());
         retries = 0;
         failed = false;
@@ -408,7 +419,492 @@ public class VbPlayerActivity extends Activity {
         title.setText(heading());
         subtitle.setText(subheading());
         VbUi.gone(subtitle, subheading().isEmpty());
+        final Vb.Item it = item;
+        Vb.async(() -> Vb.detail(it.type, it.id), (d, err) -> {
+            if (d == null || it != item) return;
+            if (Vb.TYPE_MOVIE.equals(it.type)) runtimeMin = d.runtime;
+            if (imdbId == null || imdbId.isEmpty()) imdbId = d.imdbId;
+        });
+        races = 0;
+        lagSwitches = 0;
+        everPlayed = false;
+        dropSpares();
+        if (probe != null && !probe.isEmpty()) {
+            loud = true;
+            nextServer(null);
+        } else race();
+    }
+
+    // ---------------------------------------------------------------- the race
+    //
+    // Nobody chooses a server. When a film is started, the servers' pages are opened out of
+    // sight, several at a time, with playing switched off: most of them still ask for their
+    // stream, and that request is all that is wanted of them. Every stream so caught is read and
+    // measured by VbHls.check before it counts: a whole film, its sharpest picture, and how fast
+    // its pieces come on this line. The first good one plays; others found on the way are kept
+    // as spares, so that if the playing one breaks or keeps stopping, the film carries on from
+    // a spare within seconds, from the same moment. What each server did is remembered, so the
+    // next film starts with the servers that worked. Only if no page gives a stream this way
+    // are the pages opened one by one and clicked, as the app did before ("loud").
+
+    /** A stream that has passed {@link VbHls#check}, and where it came from. */
+    private static final class Cand {
+        int server;
+        VbHls.Stream st;
+        List<String[]> subFiles;
+        WebView page;
+    }
+
+    private static final int PAR = 3;
+    /** A page gets this long to ask for its stream; one that has gone quiet is given up sooner. */
+    private static final long SCOUT_MS = 24_000, QUIET_MS = 6_000, SCOUT_MIN_MS = 9_000, RACE_MS = 60_000, HOLD_MS = 2_500;
+    /** The pages lie side by side: one that lies under another stops working. */
+    private final Scout[] slots = new Scout[PAR];
+    private static final java.util.concurrent.ExecutorService CHECK = java.util.concurrent.Executors.newCachedThreadPool();
+    private final List<Scout> scouts = new ArrayList<>();
+    private final List<Integer> queue = new ArrayList<>();
+    private final List<Cand> spares = new ArrayList<>();
+    private Cand current;
+    private boolean racing, loud, everPlayed;
+    private long raceStarted, firstFound, playingSince;
+    private int raceId, races, extraScouts, runtimeMin, lagSwitches;
+    private final java.util.ArrayDeque<Long> stalls = new java.util.ArrayDeque<>();
+
+    private void resetPlayback() {
+        prepared = false;
+        started = false;
+        seekTarget = -1;
+        duration = 0;
+        webBuffered = 0;
+        webPaused = false;
+        webEnded = false;
+        webPos = webDur = 0;
+        waitingSince = 0;
+        stalls.clear();
+        releaseNative();
+        natAsked = 0;
+        natBroken = false;
+        closePage();
+        cover.setVisibility(View.VISIBLE);
+        center.setVisibility(View.GONE);
+        spinner.setVisibility(View.VISIBLE);
+        say(everPlayed ? "Switching to another source" : "Finding the best stream");
+        updateButtons();
+        showControls();
+    }
+
+    /** Look at the servers, several at a time, until one gives a stream that passes the check. */
+    private void race() {
+        flushSmooth();
+        ++generation;
+        final int id = ++raceId;
+        races++;
+        racing = true;
+        loud = false;
+        current = null;
+        raceStarted = System.currentTimeMillis();
+        firstFound = 0;
+        extraScouts = 0;
+        closeScouts();
+        dropSpares();
+        resetPlayback();
+        pageSubFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
+        queue.clear();
+        queue.addAll(Vb.scoutOrder(item.type, item.id));
+        Log.i(TAG, "race " + races + ": looking at " + queue.size() + " servers, " + PAR + " at a time");
+        if (probeFlags.contains("l")) {
+            loudPath("asked to (test)");
+            return;
+        }
+        again(id);
+        fill();
+        Vb.MAIN.postDelayed(() -> {
+            if (id == raceId && racing && current == null && spares.isEmpty()) loudPath("no stream in " + RACE_MS / 1000 + " s");
+        }, RACE_MS);
+    }
+
+    /** Where the address this film or episode last played from is kept. */
+    private String streamKey() {
+        return "stream_" + key();
+    }
+
+    /**
+     * The stream this film or episode played from within the last hours may still be there:
+     * check it like any other, at the same time as the pages are looked at. When it is, the film
+     * starts without waiting for a page at all.
+     */
+    private void again(final int id) {
+        if (races > 1) return;
+        try {
+            String saved = Vb.prefs().getString(streamKey(), null);
+            if (saved == null) return;
+            final JSONObject o = new JSONObject(saved);
+            if (System.currentTimeMillis() - o.getLong("at") > 8 * 3600_000L) return;
+            final int server = serverNamed(o.getString("server"));
+            if (server < 0) return;
+            final Map<String, String> h = new HashMap<>();
+            JSONObject hs = o.getJSONObject("headers");
+            for (java.util.Iterator<String> it = hs.keys(); it.hasNext(); ) {
+                String k = it.next();
+                h.put(k, hs.getString(k));
+            }
+            final String url = o.getString("url");
+            final boolean hls = o.getBoolean("hls");
+            final long t0 = System.currentTimeMillis();
+            CHECK.execute(() -> {
+                VbHls.Stream st = null;
+                String why = null;
+                try {
+                    st = VbHls.check(url, h, hls, runtimeMin, screenH());
+                } catch (Throwable e) {
+                    why = String.valueOf(e.getMessage());
+                }
+                final VbHls.Stream got = st;
+                final String w = why;
+                Vb.MAIN.post(() -> {
+                    if (id != raceId || isFinishing()) return;
+                    if (got == null) {
+                        Log.i(TAG, "race: the stream kept from last time is gone (" + w + ")");
+                        Vb.prefs().edit().remove(streamKey()).apply();
+                        return;
+                    }
+                    Log.i(TAG, "race: the stream kept from last time still answers, after " + (System.currentTimeMillis() - t0) + " ms: " + got);
+                    queue.remove((Integer) server);
+                    Cand c = new Cand();
+                    c.server = server;
+                    c.st = got;
+                    c.subFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
+                    found(c);
+                });
+            });
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** The height of the screen in picture lines: a sharper rendition than that is never played. */
+    private int screenH() {
+        android.util.DisplayMetrics m = getResources().getDisplayMetrics();
+        return Math.min(m.widthPixels, m.heightPixels);
+    }
+
+    private static int serverNamed(String name) {
+        for (int i = 0; i < Vb.SERVERS.size(); i++) if (Vb.SERVERS.get(i).name.equals(name)) return i;
+        return -1;
+    }
+
+    private void keepStream(Cand c) {
+        try {
+            JSONObject h = new JSONObject();
+            for (Map.Entry<String, String> e : c.st.headers.entrySet()) h.put(e.getKey(), e.getValue());
+            Vb.prefs().edit().putString(streamKey(), new JSONObject().put("server", Vb.SERVERS.get(c.server).name).put("url", c.st.url)
+                    .put("hls", c.st.hls).put("headers", h).put("at", System.currentTimeMillis()).toString()).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Nothing came of looking quietly: open the pages one at a time and click them, as before. */
+    private void loudPath(String why) {
+        Log.i(TAG, "race: " + why + "; opening the pages one by one");
+        racing = false;
+        raceId++;
+        closeScouts();
+        dropSpares();
+        current = null;
+        loud = true;
+        order.clear();
+        order.addAll(Vb.serverOrder());
+        serverIdx = -1;
         nextServer(null);
+    }
+
+    /** Keep the right number of pages open: three while nothing plays, one at a time after, until two spares are in hand. */
+    private void fill() {
+        if (!racing) return;
+        boolean enough = spares.size() >= 2 || extraScouts >= 8;
+        int want = current == null ? PAR : enough || !prepared || System.currentTimeMillis() - playingSince < 20_000 ? 0 : 1;
+        while (scouts.size() < want && !queue.isEmpty()) {
+            if (current != null) extraScouts++;
+            int slot = 0;
+            while (slot < PAR - 1 && slots[slot] != null) slot++;
+            Scout sc = new Scout(queue.remove(0), raceId, slot);
+            slots[slot] = sc;
+            scouts.add(sc);
+            sc.start();
+        }
+        if (!scouts.isEmpty()) return;
+        if (current == null && spares.isEmpty() && queue.isEmpty()) loudPath("no server gave a stream");
+        else if (queue.isEmpty() || (current != null && enough)) racing = false;
+    }
+
+    private void closeScouts() {
+        for (Scout sc : new ArrayList<>(scouts)) {
+            sc.over = true;
+            destroy(sc.page);
+            sc.page = null;
+        }
+        scouts.clear();
+        java.util.Arrays.fill(slots, null);
+    }
+
+    private void dropSpares() {
+        for (Cand c : spares) {
+            destroy(c.page);
+            c.page = null;
+        }
+        spares.clear();
+    }
+
+    private void destroy(WebView w) {
+        if (w == null) return;
+        try {
+            w.stopLoading();
+            w.loadUrl("about:blank");
+            webHolder.removeView(w);
+            w.destroy();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** How good a checked stream is: one that comes fast enough before one that does not, then the sharper. */
+    private static int grade(VbHls.Stream st) {
+        return (st.fastEnough() ? 1000 : 0) + (st.height >= 1000 ? 300 : st.height >= 700 || st.height == 0 ? 200 : 100);
+    }
+
+    private void found(Cand c) {
+        // One stream a server: the one playing, or already in hand, is not wanted twice.
+        boolean twice = current != null && current.server == c.server;
+        for (Cand s : spares) twice |= s.server == c.server;
+        if (twice) {
+            destroy(c.page);
+            fill();
+            return;
+        }
+        spares.add(c);
+        java.util.Collections.sort(spares, (a, b) -> grade(b.st) - grade(a.st));
+        if (firstFound == 0) firstFound = System.currentTimeMillis();
+        if (current != null) {
+            // Something is playing already: this one waits as a spare, and needs no page for that.
+            destroy(c.page);
+            c.page = null;
+        }
+        consider();
+        fill();
+    }
+
+    /** Play the best stream found, unless a moment's wait may still bring a sharper or faster one. */
+    private void consider() {
+        if (current != null || spares.isEmpty() || loud) return;
+        Cand best = spares.get(0);
+        boolean top = best.st.fastEnough() && best.st.height >= 1000;
+        long waited = System.currentTimeMillis() - firstFound;
+        if (!top && waited < HOLD_MS && (!scouts.isEmpty() || !queue.isEmpty())) {
+            final int id = raceId;
+            Vb.MAIN.postDelayed(() -> {
+                if (id == raceId) consider();
+            }, HOLD_MS - waited + 20);
+            return;
+        }
+        play(spares.remove(0));
+    }
+
+    private void play(Cand c) {
+        final int gen = ++generation;
+        resetPlayback();
+        current = c;
+        serverIdx = c.server;
+        web = c.page;
+        c.page = null;
+        pageSubFiles = c.subFiles;
+        findStarted = everPlayed ? System.currentTimeMillis() : raceStarted;
+        Log.i(TAG, "race: playing " + Vb.SERVERS.get(c.server).name + " (" + c.st + "), " + spares.size() + " spare, "
+                + (System.currentTimeMillis() - raceStarted) + " ms after the start");
+        startNative(gen, c.st.url, new HashMap<>(c.st.headers), c.st.hls);
+    }
+
+    /** The stream being started would not play after all. */
+    private void candFailed(String why) {
+        Log.i(TAG, "race: " + (serverIdx < 0 ? "?" : Vb.SERVERS.get(serverIdx).name) + " would not play (" + why + ")");
+        if (serverIdx >= 0) Vb.serverResult(serverIdx, false, 0);
+        Vb.prefs().edit().remove(streamKey()).apply();
+        current = null;
+        releaseNative();
+        natAsked = 0;
+        closePage();
+        another();
+    }
+
+    /** Carry on from a spare; with none, from whatever the servers still being looked at give; else look again. */
+    private void another() {
+        if (!spares.isEmpty()) {
+            play(spares.remove(0));
+            return;
+        }
+        spinner.setVisibility(View.VISIBLE);
+        if (racing && (!scouts.isEmpty() || !queue.isEmpty())) {
+            fill();
+            return;
+        }
+        if (races >= 3) loudPath("three rounds without a stream that plays");
+        else race();
+    }
+
+    /** One server's page, open out of sight until it asks for its stream or its time is up. */
+    private final class Scout {
+        final int server, race, slot;
+        final long t0 = System.currentTimeMillis();
+        final List<String[]> subFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
+        final java.util.Set<String> seen = java.util.Collections.synchronizedSet(new java.util.HashSet<String>());
+        WebView page;
+        boolean over, late;
+        int checking;
+        volatile int requests;
+        volatile long loadedAt, lastReq;
+
+        Scout(int server, int race, int slot) {
+            this.server = server;
+            this.race = race;
+            this.slot = slot;
+        }
+
+        /** Its place on the screen is free for the next page. */
+        void leave() {
+            scouts.remove(this);
+            if (slots[slot] == this) slots[slot] = null;
+        }
+
+        /** Every second: has the page had its time, or gone quiet? */
+        void watch() {
+            if (over) return;
+            long now = System.currentTimeMillis(), age = now - t0;
+            if (checking == 0 && (age > SCOUT_MS || (age > SCOUT_MIN_MS && now - Math.max(lastReq, t0) > QUIET_MS))) {
+                late = true;
+                end("gave no stream in " + age / 1000 + " s");
+                return;
+            }
+            if (age > SCOUT_MS) late = true;
+            Vb.MAIN.postDelayed(this::watch, 1000);
+        }
+
+        String name() {
+            return Vb.SERVERS.get(server).name;
+        }
+
+        void start() {
+            final String url = Vb.SERVERS.get(server).buildUrl(item.type, item.id, imdbId, season, episode);
+            final String host = Uri.parse(url).getHost();
+            page = new WebView(VbPlayerActivity.this);
+            WebSettings ws = page.getSettings();
+            ws.setJavaScriptEnabled(true);
+            ws.setDomStorageEnabled(true);
+            // Nothing may play here: no sound can come from a page that is only being looked at.
+            ws.setMediaPlaybackRequiresUserGesture(true);
+            ws.setUserAgentString(Vb.UA);
+            ws.setSupportMultipleWindows(true);
+            ws.setJavaScriptCanOpenWindowsAutomatically(false);
+            CookieManager.getInstance().setAcceptCookie(true);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(page, true);
+            page.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public boolean onCreateWindow(WebView view, boolean dialog, boolean gesture, android.os.Message msg) {
+                    return false;
+                }
+            });
+            page.setWebViewClient(new WebViewClient() {
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                    if (!req.isForMainFrame()) return false;
+                    String h = req.getUrl().getHost();
+                    return !(h != null && host != null && (h.equals(host) || h.endsWith("." + root(host)) || h.equals(root(host))
+                            || VbPlayerActivity.name(h).equals(VbPlayerActivity.name(host))));
+                }
+
+                @Override
+                public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+                    Uri uri = req.getUrl();
+                    String h = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+                    for (String bad : BLOCKED) {
+                        if (h.contains(bad)) return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+                    }
+                    requests++;
+                    lastReq = System.currentTimeMillis();
+                    asked(req);
+                    return null;
+                }
+
+                @Override
+                public void onPageFinished(WebView view, String u) {
+                    if (loadedAt == 0) loadedAt = System.currentTimeMillis();
+                }
+            });
+            int w = Math.max(root.getWidth(), 960) / PAR;
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -1, Gravity.LEFT);
+            lp.leftMargin = slot * w;
+            webHolder.addView(page, lp);
+            page.loadUrl(url);
+            Vb.MAIN.postDelayed(this::watch, 1000);
+        }
+
+        /** Not the main thread: a request of the page. */
+        void asked(WebResourceRequest req) {
+            subFileAsked(req, subFiles);
+            final Object[] found = streamOf(req);
+            if (found == null || !seen.add((String) found[0])) return;
+            Vb.MAIN.post(() -> {
+                if (over) return;
+                checking++;
+                CHECK.execute(() -> {
+                    VbHls.Stream st = null;
+                    String why = null;
+                    try {
+                        @SuppressWarnings("unchecked") Map<String, String> h = (Map<String, String>) found[2];
+                        st = VbHls.check((String) found[0], h, (Boolean) found[1], runtimeMin, screenH());
+                    } catch (Throwable e) {
+                        why = e instanceof VbHls.Refused ? e.getMessage() : String.valueOf(e);
+                    }
+                    final VbHls.Stream got = st;
+                    final String w = why;
+                    Vb.MAIN.post(() -> checked(got, w));
+                });
+            });
+        }
+
+        void checked(VbHls.Stream st, String why) {
+            checking--;
+            if (over) return;
+            if (st == null) {
+                Log.i(TAG, "race: " + name() + " gave a stream that was refused: " + why);
+                if (late && checking == 0) end("gave nothing that plays");
+                return;
+            }
+            over = true;
+            leave();
+            if (race != raceId) {
+                destroy(page);
+                return;
+            }
+            Log.i(TAG, "race: " + name() + " after " + (System.currentTimeMillis() - t0) + " ms: " + st);
+            Vb.serverSilent(server, true);
+            Cand c = new Cand();
+            c.server = server;
+            c.st = st;
+            c.subFiles = subFiles;
+            c.page = page;
+            page = null;
+            found(c);
+        }
+
+        void end(String why) {
+            if (over) return;
+            over = true;
+            leave();
+            destroy(page);
+            page = null;
+            if (race != raceId) return;
+            Log.i(TAG, "race: " + name() + " " + why + " (" + requests + " requests, page loaded "
+                    + (loadedAt == 0 ? "never" : "after " + (loadedAt - t0) + " ms") + ", last request after " + (lastReq - t0) + " ms)");
+            Vb.serverSilent(server, false);
+            fill();
+        }
     }
 
     /** Try the next server in the list, or give up if there is none left. */
@@ -476,7 +972,7 @@ public class VbPlayerActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setMediaPlaybackRequiresUserGesture(probeFlags.contains("g"));
         s.setUserAgentString(Vb.UA);
         s.setSupportMultipleWindows(true); // so that pop-ups come to onCreateWindow, where they are refused
         s.setJavaScriptCanOpenWindowsAutomatically(false);
@@ -511,6 +1007,7 @@ public class VbPlayerActivity extends Activity {
                         return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
                     }
                 }
+                if (probeFlags.contains("r")) Log.i(TAG, "REQ " + req.getMethod() + " " + (req.isForMainFrame() ? "M " : "") + uri);
                 streamAsked(gen, req);
                 return null;
             }
@@ -521,7 +1018,7 @@ public class VbPlayerActivity extends Activity {
         // Many of these players wait for a click before they load anything.
         for (int k = 0; k < 5; k++) {
             Vb.MAIN.postDelayed(() -> {
-                if (gen == generation && !prepared) tap();
+                if (gen == generation && !prepared && !probeFlags.contains("g")) tap();
             }, 4000 + k * 4000L);
         }
         Vb.MAIN.postDelayed(() -> {
@@ -622,19 +1119,32 @@ public class VbPlayerActivity extends Activity {
 
     /** Not the main thread: a request of the page. The first that is a film's playlist or file goes to ExoPlayer. */
     private void streamAsked(final int gen, WebResourceRequest req) {
-        subFileAsked(req);
+        subFileAsked(req, pageSubFiles);
         if (natBroken || natAsked != 0 || probeFlags.contains("w")) return;
+        final Object[] found = streamOf(req);
+        if (found == null) return;
+        final String url = (String) found[0];
+        final boolean hls = (Boolean) found[1];
+        @SuppressWarnings("unchecked") final Map<String, String> h = (Map<String, String>) found[2];
+        synchronized (natSkip) {
+            if (natSkip.contains(url)) return;
+        }
+        Vb.MAIN.post(() -> {
+            if (gen != generation || natAsked != 0 || natBroken || isFinishing()) return;
+            startNative(gen, url, h, hls);
+        });
+    }
+
+    /** Not the main thread: if the request is for a film's playlist or file, {address, is it HLS, the headers it was asked with}. */
+    private static Object[] streamOf(WebResourceRequest req) {
         Uri u = req.getUrl();
         String path = u.getPath() == null ? "" : u.getPath().toLowerCase();
         String all = u.toString().toLowerCase();
         final boolean hls = path.endsWith(".m3u8") || all.contains(".m3u8?") || all.contains("/playlist.m3u8");
         final boolean file = !hls && (path.endsWith(".mp4") || path.endsWith(".mkv")) && !all.contains("preroll") && !all.contains("/ads");
-        if (!hls && !file) return;
-        if (all.contains("subtitle") || all.contains("/subs/") || all.contains("caption") || all.contains("thumbnail")) return;
+        if (!hls && !file) return null;
+        if (all.contains("subtitle") || all.contains("/subs/") || all.contains("caption") || all.contains("thumbnail")) return null;
         final String url = u.toString();
-        synchronized (natSkip) {
-            if (natSkip.contains(url)) return;
-        }
         final Map<String, String> h = new HashMap<>();
         if (req.getRequestHeaders() != null) {
             for (Map.Entry<String, String> e : req.getRequestHeaders().entrySet()) {
@@ -648,14 +1158,11 @@ public class VbPlayerActivity extends Activity {
             if (c != null && c.length() > 0) h.put("Cookie", c);
         } catch (Exception ignored) {
         }
-        Vb.MAIN.post(() -> {
-            if (gen != generation || natAsked != 0 || natBroken || isFinishing()) return;
-            startNative(gen, url, h, hls);
-        });
+        return new Object[]{url, hls, h};
     }
 
     /** Not the main thread: note a subtitle file the page fetches, if its address names its language. */
-    private void subFileAsked(WebResourceRequest req) {
+    private static void subFileAsked(WebResourceRequest req, List<String[]> into) {
         Uri u = req.getUrl();
         String path = u.getPath() == null ? "" : u.getPath().toLowerCase();
         if (!path.endsWith(".vtt") && !path.endsWith(".srt")) return;
@@ -665,9 +1172,9 @@ public class VbPlayerActivity extends Activity {
         if (all.matches(".*(\\b|_|/|-|=)(en|eng|english)(\\b|_|\\.|-|&|/).*")) lang = VbSubs.EN;
         else if (all.matches(".*(\\b|_|/|-|=)(fa|per|fas|persian|farsi)(\\b|_|\\.|-|&|/).*")) lang = VbSubs.FA;
         if (lang == null) return;
-        for (String[] f : pageSubFiles) if (f[0].equals(u.toString())) return;
+        for (String[] f : into) if (f[0].equals(u.toString())) return;
         String ref = req.getRequestHeaders() == null ? null : req.getRequestHeaders().get("Referer");
-        pageSubFiles.add(new String[]{u.toString(), lang, ref});
+        into.add(new String[]{u.toString(), lang, ref});
         Log.i(TAG, "subtitles: the page fetched a " + lang + " file " + u);
     }
 
@@ -707,6 +1214,8 @@ public class VbPlayerActivity extends Activity {
     private void startNative(final int gen, String url, Map<String, String> headers, boolean hls) {
         natAsked = System.currentTimeMillis();
         natUrl = url;
+        natHeaders = new HashMap<>(headers);
+        natIsHls = hls;
         Log.i(TAG, "native: " + (hls ? "HLS " : "file ") + url);
         String ua = headers.remove("User-Agent");
         if (ua == null) ua = headers.remove("user-agent");
@@ -750,6 +1259,10 @@ public class VbPlayerActivity extends Activity {
                     if (d != C.TIME_UNSET && d > 0 && d < 120_000) {
                         // An advert in front of the film: wait for the page to ask for the next one.
                         Log.i(TAG, "native: skipped a " + d / 1000 + " s playlist (advert)");
+                        if (!loud && current != null) {
+                            candFailed("a " + d / 1000 + " s clip");
+                            return;
+                        }
                         synchronized (natSkip) {
                             natSkip.add(natUrl);
                         }
@@ -797,6 +1310,10 @@ public class VbPlayerActivity extends Activity {
     /** ExoPlayer could not play the page's stream: let the page's own video play it. */
     private void nativeFailed(int gen, String why) {
         if (gen != generation) return;
+        if (!loud && current != null) {
+            candFailed(why);
+            return;
+        }
         Log.i(TAG, "native gave up (" + why + "), using the page's video");
         natBroken = true;
         releaseNative();
@@ -814,6 +1331,28 @@ public class VbPlayerActivity extends Activity {
         long took = System.currentTimeMillis() - findStarted;
         Log.i(TAG, "playing natively after " + took + " ms on " + Vb.SERVERS.get(serverIdx).name);
         if (probe == null) Vb.serverResult(serverIdx, true, took);
+        if (!loud && current != null) {
+            everPlayed = true;
+            races = 0;
+            playingSince = System.currentTimeMillis();
+            Vb.titleServer(item.type, item.id, serverIdx);
+            keepStream(current);
+            if (probeFlags.contains("x")) {
+                final Cand was = current;
+                Vb.MAIN.postDelayed(() -> {
+                    if (current == was && prepared) playbackFailed("stalled (test)");
+                }, 40_000);
+            }
+            // A spare needs no page: it is an address that has been checked.
+            for (Cand c : spares) {
+                destroy(c.page);
+                c.page = null;
+            }
+            final int id = raceId;
+            Vb.MAIN.postDelayed(() -> {
+                if (id == raceId) fill();
+            }, 21_000);
+        }
         js("v.muted=true;v.pause();");
         // The page is only needed for its subtitles now; hidden, its own layer stops covering the
         // picture. It keeps running (scripts, tracks), it is just not drawn.
@@ -915,20 +1454,9 @@ public class VbPlayerActivity extends Activity {
         }
     };
 
-    /** True while the subtitle panel is open: the words move left of it, so timing can be judged. */
-    private boolean subAside;
-
-    private void subsAside(boolean on) {
-        subAside = on;
-        if (nat) placeNativeSubs();
-        else if (web != null && prepared) {
-            web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.box.style.right='" + (on ? "432px" : "6vw") + "';})()", null);
-        }
-    }
-
     private void placeNativeSubs() {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) natSub.getLayoutParams();
-        lp.rightMargin = dp(subAside ? 432 : 60);
+        lp.rightMargin = dp(60);
         lp.bottomMargin = Math.round(root.getHeight() * (subLifted ? 0.37f : 0.06f));
         natSub.setLayoutParams(lp);
     }
@@ -952,26 +1480,104 @@ public class VbPlayerActivity extends Activity {
             + "var o=[];for(var j=0;j<t.cues.length;j++){var c=t.cues[j];o.push([Math.round(c.startTime*1000),Math.round(c.endTime*1000),c.text||'']);}return o;};"
             + "return JSON.stringify({n:v.textTracks.length,en:read(pick(/^en|english/i)),fa:read(pick(/^fa$|^fa-|^per|^fas|persian|farsi|\u0641\u0627\u0631\u0633/i))});})()";
 
-    /** Work out this film's subtitles for the server now playing (once), then draw them. */
+    /** Find and time this film's subtitles for the stream now playing (once), then draw them. */
+    private VbSubAuto subAuto;
+    private volatile boolean starved;
+
+    private final VbAudio.Pace pace = new VbAudio.Pace() {
+        @Override
+        public boolean stop() {
+            return isFinishing() || isDestroyed();
+        }
+
+        @Override
+        public void breathe() {
+            // While the film has little ahead of it, the line is the film's.
+            for (int i = 0; i < 100 && !stop() && starved; i++) {
+                try {
+                    Thread.sleep(300);
+                } catch (InterruptedException e) {
+                    return;
+                }
+            }
+        }
+    };
+
+    /** Subtitles the viewer has said are wrong for this film or episode. */
+    private java.util.Set<String> subBanned() {
+        return new java.util.HashSet<>(Vb.prefs().getStringSet("subbad_" + key(), new java.util.HashSet<String>()));
+    }
+
+    /** Where the answer for this copy of the film is kept: only a copy of exactly the same length counts as the same. */
+    private String subCacheKey() {
+        return nat && duration > 0 ? "subfit_" + key() + "_" + duration : null;
+    }
+
     private void loadSubs() {
-        final String k = key() + "@" + serverIdx;
+        final boolean direct = nat && current != null && !loud;
+        final String k = key() + "@" + (direct ? "s" + duration : "p" + serverIdx);
         if (k.equals(subKey)) {
-            applySubs(); // the same page again
+            applySubs(); // the same copy of the film again
             return;
         }
         subKey = k;
         subEn = subFa = null;
-        subFilesEn = subFilesFa = null;
-        subHasOwn = false;
-        subOffset = Vb.prefs().getInt("sub_off_" + subPrefKey(), 0);
+        subOffset = 0;
         subLoading = true;
+        subChecked = false;
+        if (subAuto != null) subAuto.cancel();
+        subAuto = null;
         updateButtons();
-        readPageTracks(k, 0);
+        if (direct) {
+            startSubs(k, current.st);
+        } else if (nat && natUrl != null) {
+            // Found the old way, by a page that was clicked: its stream is read here, so that its
+            // sound can be had and the subtitles checked against it all the same.
+            final String url = natUrl;
+            final boolean hls = natIsHls;
+            final Map<String, String> h = new HashMap<>(natHeaders);
+            CHECK.execute(() -> {
+                VbHls.Stream st = null;
+                try {
+                    st = VbHls.check(url, h, hls, 0, screenH());
+                } catch (Throwable e) {
+                    Log.i(TAG, "subtitles: this stream's sound cannot be had (" + e.getMessage() + ")");
+                }
+                final VbHls.Stream got = st;
+                Vb.MAIN.post(() -> {
+                    if (k.equals(subKey) && !isFinishing()) startSubs(k, got);
+                });
+            });
+        } else {
+            startSubs(k, null);
+        }
     }
 
-    /** First the stream's own tracks: they are the ones whose timing is certain. */
-    private void readPageTracks(final String k, final int tries) {
-        if (!k.equals(subKey) || web == null) return;
+    /** True when the subtitles of what is playing are being checked against its sound. */
+    private boolean subChecked;
+
+    private void startSubs(final String k, VbHls.Stream st) {
+        subChecked = st != null;
+        final VbSubAuto auto = new VbSubAuto(item.type, item.id, imdbId, season, episode, duration, st,
+                subBanned(), subCacheKey(), pace, (en, fa, done) -> {
+            if (!k.equals(subKey) || isFinishing()) return;
+            subEn = en;
+            subFa = fa;
+            if (done) subLoading = false;
+            applySubs();
+        });
+        subAuto = auto;
+        auto.start();
+        readPageTracks(k, 0, auto);
+    }
+
+    /** The stream's own tracks, from its page: candidates like any other, shown at once until the sound has spoken. */
+    private void readPageTracks(final String k, final int tries, final VbSubAuto auto) {
+        if (!k.equals(subKey)) return;
+        if (web == null) {
+            gotOwnTracks(k, auto, null, null, false);
+            return;
+        }
         web.evaluateJavascript(PAGE_TRACKS, res -> {
             if (!k.equals(subKey) || isFinishing()) return;
             VbSubs.Track en = null, fa = null;
@@ -988,22 +1594,20 @@ public class VbPlayerActivity extends Activity {
             }
             // Players add their tracks a moment after the film starts, and fetch the lines on demand.
             if ((wait && tries < 20) || (n == 0 && tries < 8)) {
-                Vb.MAIN.postDelayed(() -> readPageTracks(k, tries + 1), 1000);
+                Vb.MAIN.postDelayed(() -> readPageTracks(k, tries + 1, auto), 1000);
                 return;
             }
             Log.i(TAG, "subtitles: the stream has " + n + " tracks; English " + (en == null ? "no" : en.cues.size() + " lines")
                     + ", Persian " + (fa == null ? "no" : fa.cues.size() + " lines"));
-            // What the stream carries can be shown at once; the rest follows when it has been found.
             if (en == null && fa == null && !pageSubFiles.isEmpty()) {
                 final long dur = duration;
                 Vb.async(() -> new VbSubs.Track[]{pageSubFile(VbSubs.EN, dur), pageSubFile(VbSubs.FA, dur)}, (r, err) -> {
                     if (!k.equals(subKey) || isFinishing()) return;
-                    VbSubs.Track pe = r == null ? null : r[0], pf = r == null ? null : r[1];
-                    gotOwnTracks(k, pe, pf, !nat);
+                    gotOwnTracks(k, auto, r == null ? null : r[0], r == null ? null : r[1], !nat);
                 });
                 return;
             }
-            gotOwnTracks(k, en, fa, !nat);
+            gotOwnTracks(k, auto, en, fa, !nat);
         });
     }
 
@@ -1011,98 +1615,24 @@ public class VbPlayerActivity extends Activity {
      * The stream's own tracks are known. {@code sure}: an empty answer can be trusted (in native
      * playback the page's video is held still, so its tracks may simply not have loaded).
      */
-    private void gotOwnTracks(String k, VbSubs.Track en, VbSubs.Track fa, boolean sure) {
-        {
+    private void gotOwnTracks(String k, VbSubAuto auto, VbSubs.Track en, VbSubs.Track fa, boolean sure) {
+        if (!k.equals(subKey)) return;
+        subHasOwn = en != null || fa != null;
+        if ((subHasOwn || sure) && serverIdx >= 0) Vb.serverHasSubs(serverIdx, subHasOwn);
+        java.util.Set<String> bad = subBanned();
+        if (bad.contains("own:en")) en = null;
+        if (bad.contains("own:fa")) fa = null;
+        // Where the film's sound can be had, nothing is shown before it has been checked against it:
+        // a server's "own" track is often a file for another copy, a minute out.
+        boolean checkable = subChecked;
+        if (!checkable && subEn == null && subFa == null && subLoading && (en != null || fa != null)) {
             subEn = en;
             subFa = fa;
-            subHasOwn = en != null || fa != null;
-            if (subHasOwn || sure) Vb.serverHasSubs(serverIdx, subHasOwn);
             applySubs();
-            // Nothing on this stream to check a file against: a downloaded file is still shown
-            // (marked unchecked), and its timing can be moved by hand in the panel.
-            readFiles(k, en, fa);
         }
-    }
-
-    /** Then downloaded files for whatever the stream does not carry, measured against what it does. */
-    private void readFiles(final String k, final VbSubs.Track ownEn, final VbSubs.Track ownFa) {
-        final boolean series = Vb.TYPE_TV.equals(item.type);
-        final int se = season, ep = episode;
-        final long dur = duration;
-        final String pk = key();
-        final int pickEn = Vb.prefs().getInt("sub_pick_" + pk + "_en", 0), pickFa = Vb.prefs().getInt("sub_pick_" + pk + "_fa", 0);
-        Vb.async(() -> {
-            Object[] out = new Object[4];
-            String imdb = imdbId;
-            if (imdb == null || imdb.length() == 0) imdb = Vb.detail(item.type, item.id).imdbId;
-            if (imdb == null || imdb.length() == 0) return out;
-            VbSubs.Track en = ownEn, fa = ownFa;
-            if (en == null) {
-                try {
-                    List<VbSubs.File> files = VbSubs.list(imdb, series, se, ep, VbSubs.EN);
-                    out[0] = files;
-                    // No English track on the stream: an English file is right only if it fits the Persian track.
-                    if (!files.isEmpty()) en = VbSubs.pick(files, pickEn, dur, ownFa == null ? null : ownFa.cues, true, ownFa != null);
-                } catch (Exception e) {
-                    Log.i(TAG, "subtitles (en): " + e);
-                }
-            }
-            if (fa == null) {
-                try {
-                    List<VbSubs.File> files = VbSubs.list(imdb, series, se, ep, VbSubs.FA);
-                    out[1] = files;
-                    // Against the stream's English if there is one (then it must fit); else against the English file.
-                    // Against the stream's English if there is one (then it must fit); else against the English file.
-                    if (!files.isEmpty()) fa = VbSubs.pick(files, pickFa, dur, en == null ? null : en.cues, en != null && en.checked, ownEn != null);
-                } catch (Exception e) {
-                    Log.i(TAG, "subtitles (fa): " + e);
-                }
-            }
-            // No Persian that fits: translate the English, which keeps its timing line for line.
-            if (fa == null && en != null) {
-                try {
-                    fa = VbSubs.translate(en);
-                } catch (Exception e) {
-                    Log.i(TAG, "subtitles (translation): " + e);
-                }
-            }
-            out[2] = en;
-            out[3] = fa;
-            return out;
-        }, (out, err) -> {
-            if (!k.equals(subKey) || isFinishing()) return;
-            subLoading = false;
-            subHasOwn = ownEn != null || ownFa != null;
-            if (out != null) {
-                @SuppressWarnings("unchecked") List<VbSubs.File> en = (List<VbSubs.File>) out[0];
-                @SuppressWarnings("unchecked") List<VbSubs.File> fa = (List<VbSubs.File>) out[1];
-                subFilesEn = en;
-                subFilesFa = fa;
-                subEn = (VbSubs.Track) out[2];
-                subFa = (VbSubs.Track) out[3];
-            } else {
-                subEn = ownEn;
-                subFa = ownFa;
-            }
-            Log.i(TAG, "subtitles: English " + describe(subEn, subFilesEn) + " | Persian " + describe(subFa, subFilesFa));
-            applySubs();
-        });
-    }
-
-    /** One line about a language's subtitles, for the panel and the log. */
-    private String describe(VbSubs.Track t, List<VbSubs.File> files) {
-        if (t == null) {
-            if (files == null || files.isEmpty()) return "none found";
-            return subHasOwn ? "none of the " + files.size() + " files fits this copy of the film" : "none usable";
-        }
-        if (t.own) return "the stream's own (in time)";
-        if (t.machine) return "machine translation of the English" + (t.checked ? " (in time)" : " (timing not checked)");
-        String which = "file " + (t.index + 1) + " of " + t.count;
-        if (t.checked) {
-            return which + ", fitted to the stream (" + String.format(java.util.Locale.US, "%+.1f s", t.shift / 1000f)
-                    + (t.scale != 1 ? ", stretched" : "") + ")";
-        }
-        return which + ", timing not checked";
+        auto.own(en, fa);
+        // The page has given all it had; the film plays without it.
+        if (nat && !loud) closePage();
     }
 
     /**
@@ -1112,7 +1642,6 @@ public class VbPlayerActivity extends Activity {
      */
     private void applySubs() {
         updateButtons();
-        refreshSubPanel();
         if (!prepared || (web == null && !nat)) return;
         boolean en = subMode == 1 || subMode == 3, fa = subMode == 2 || subMode == 3;
         // Asked for Persian but there is none (or the other way round): show the one that exists.
@@ -1142,7 +1671,7 @@ public class VbPlayerActivity extends Activity {
                 + "var at=function(c,t){var lo=0,hi=c.length-1;while(lo<=hi){var m=(lo+hi)>>1;if(c[m][1]<=t)lo=m+1;else if(c[m][0]>t)hi=m-1;else return c[m][2];}return '';};"
                 + "setInterval(function(){var v=document.querySelector('video');if(!v)return;var t=v.currentTime*1000-S.off;"
                 + "var x=at(S.A,t),y=at(S.B,t);if(ea.textContent!==x)ea.textContent=x;if(eb.textContent!==y)eb.textContent=y;},100);}"
-                + "S.A=" + a + ";S.B=" + b + ";S.off=" + subOffset + ";S.box.style.bottom='" + (subLifted ? "37vh" : "6vh") + "';S.box.style.right='" + (subAside ? "432px" : "6vw") + "';"
+                + "S.A=" + a + ";S.B=" + b + ";S.off=" + subOffset + ";S.box.style.bottom='" + (subLifted ? "37vh" : "6vh") + "';S.box.style.right='" + "6vw" + "';"
                 // Two languages at once are four lines: a little smaller, so they cover less of the picture.
                 + "S.box.style.fontSize='" + String.format(java.util.Locale.US, "%.2fvh", (en && fa ? 3.9f : 4.6f) * subScale()) + "';})()", null);
     }
@@ -1166,217 +1695,60 @@ public class VbPlayerActivity extends Activity {
         applySubs();
     }
 
-    /** Move to the next server not known to come without subtitles, from the same moment. */
-    private void serverWithSubs() {
-        save();
-        resumeAt = lastPos;
-        failed = false;
-        retries = 0;
-        order.clear();
-        int first = -1;
-        for (int i : Vb.serverOrder()) {
-            if (i == serverIdx) continue;
-            if (first < 0 && Vb.serverHasSubs(i) != Boolean.FALSE) first = i;
-            else order.add(i);
-        }
-        if (first < 0) {
-            if (order.isEmpty()) return;
-            first = order.remove(0);
-        }
-        serverIdx = first;
-        natBroken = false;
-        find();
-    }
-
-    private void moveSubs(int byMs) {
-        subOffset += byMs;
-        Vb.prefs().edit().putInt("sub_off_" + subPrefKey(), subOffset).apply();
-        if (web != null && prepared && !nat) web.evaluateJavascript("(function(){var S=window.__vbx;if(S)S.off=" + subOffset + ";})()", null);
-        refreshSubPanel();
-    }
-
-    /** Take the next file of a language. The stream's own track has no other file. */
-    private void otherFile(final String lang) {
-        final boolean en = VbSubs.EN.equals(lang);
-        final List<VbSubs.File> files = en ? subFilesEn : subFilesFa;
-        final VbSubs.Track cur = en ? subEn : subFa, other = en ? subFa : subEn;
-        if (files == null || files.isEmpty() || subLoading || (cur != null && cur.own)) return;
-        if (files.size() < 2 && cur != null && !cur.machine) return;
-        final String k = subKey, pk = key();
-        final int from = ((cur == null ? -1 : cur.index) + 1) % files.size();
-        final long dur = duration;
-        // It has to fit the other language whenever that one's timing is certain.
-        final boolean must = other != null && other.checked;
-        subLoading = true;
-        refreshSubPanel();
-        Vb.async(() -> VbSubs.pick(files, from, dur, other == null ? null : other.cues, must, must), (t, err) -> {
-            if (!k.equals(subKey) || isFinishing()) return;
-            subLoading = false;
-            if (t != null) {
-                if (en) subEn = t;
-                else subFa = t;
-                Vb.prefs().edit().putInt("sub_pick_" + pk + "_" + lang, t.index).apply();
+    /** Language and size: the only things about subtitles that are a matter of taste. The rest the player does. */
+    private void pickSubs() {
+        Vb.MAIN.removeCallbacks(hide);
+        final int size = Math.max(0, Math.min(SUB_SIZES.length - 1, Vb.prefs().getInt("sub_size", 1)));
+        String note = subLoading ? "Being checked against the film's sound…"
+                : (subEn != null && subEn.checked) || (subFa != null && subFa.checked) ? "Timed to this film's sound" : "";
+        String[] o = {"Off", "English", "فارسی", "English + فارسی", "Text size  ·  " + SUB_SIZES[size]};
+        VbUi.choose(this, "Subtitles", note, o, subMode, k -> {
+            if (k < 4) setSubMode(k);
+            else {
+                VbUi.choose(this, "Text size", "", SUB_SIZES, size, z -> {
+                    Vb.prefs().edit().putInt("sub_size", z).apply();
+                    applySubs();
+                }).setOnDismissListener(d -> reveal(subBtn));
             }
-            applySubs();
-        });
+        }).setOnDismissListener(d -> scheduleHide());
     }
 
-    private String subTiming() {
-        if (subOffset == 0) return "Timing: as in the file";
-        return String.format(java.util.Locale.US, "Timing: words %.1f s %s", Math.abs(subOffset) / 1000f, subOffset > 0 ? "later" : "earlier");
+    /** The viewer says what is wrong, never what to use instead: the player finds the next best itself. */
+    private void problem() {
+        Vb.MAIN.removeCallbacks(hide);
+        String[] o = {"The picture stops or looks poor", "The subtitles are wrong or out of time", "This is not the right film"};
+        VbUi.choose(this, "What is wrong?", "The player will switch by itself", o, -1, k -> {
+            if (k == 1) otherSubs();
+            else otherStream(k == 2 ? "reported as the wrong film" : "reported by the viewer");
+        }).setOnDismissListener(d -> scheduleHide());
     }
 
-    private void refreshSubPanel() {
-        if (subInfo == null || subDialog == null || !subDialog.isShowing()) return;
-        if (subTimeValue != null) {
-            subTimeValue.setText(subOffset == 0 ? "0.0 s" : String.format(java.util.Locale.US, "%+.1f s", subOffset / 1000f));
+    /** Leave the stream that is playing for the next best, from the same moment. */
+    private void otherStream(String why) {
+        if (failed) {
+            begin();
+            return;
         }
-        StringBuilder sb = new StringBuilder();
-        if (subLoading) sb.append("Looking for subtitles…");
-        else {
-            sb.append("English  ·  ").append(shortState(subEn, subFilesEn));
-            sb.append("\nPersian  ·  ").append(shortState(subFa, subFilesFa));
-        }
-        subInfo.setText(sb.toString());
+        if (!prepared) return;
+        Log.i(TAG, "the viewer: " + why);
+        if (serverIdx >= 0) Vb.serverSmooth(serverIdx, 0, 60_000);
+        playbackFailed(why);
     }
 
-    /** A few words on one language's subtitles, for the panel's status lines. */
-    private String shortState(VbSubs.Track t, List<VbSubs.File> files) {
-        if (t == null) return files == null || files.isEmpty() ? "none found" : "none fits";
-        if (t.own) return "the stream's own, in time";
-        if (t.machine) return t.checked ? "translated, in time" : "translated, timing unchecked";
-        String which = "file " + (t.index + 1) + " of " + t.count;
-        return which + (t.checked ? ", in time" : ", timing unchecked");
-    }
-
-    /** The subtitle panel: language, timing, another file. It sits in a corner so the film stays in view. */
-    private TextView subTimeValue;
-
-    /** A small pill for the subtitle panel. */
-    private TextView chip(String label) {
-        TextView t = VbUi.pill(this, label);
-        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13);
-        t.setPadding(dp(13), dp(6), dp(13), dp(6));
-        return t;
-    }
-
-    /** A section heading of the panel. */
-    private TextView heading(String s) {
-        TextView t = VbUi.label(this, s, 11, VbUi.DIM, true);
-        t.setLetterSpacing(0.08f);
-        return t;
-    }
-
-    private LinearLayout chipRow(LinearLayout col, String title, int topDp) {
-        col.addView(heading(title), VbUi.lp(-2, -2, 0, dp(topDp), 0, dp(6)));
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        col.addView(row, new LinearLayout.LayoutParams(-2, -2));
-        return row;
-    }
-
-    private void addChip(LinearLayout row, TextView t) {
-        row.addView(t, VbUi.lp(-2, -2, 0, 0, dp(6), 0));
-    }
-
-    /** One group of choices where exactly one is selected. */
-    private void choiceRow(LinearLayout row, String[] labels, int current, final java.util.function.IntConsumer pick, List<TextView> out) {
-        for (int i = 0; i < labels.length; i++) {
-            final int k = i;
-            final TextView t = chip(labels[i]);
-            t.setSelected(i == current);
-            VbUi.restyle(t);
-            t.setOnClickListener(v -> {
-                pick.accept(k);
-                for (int j = 0; j < out.size(); j++) {
-                    out.get(j).setSelected(j == k);
-                    VbUi.restyle(out.get(j));
-                }
-            });
-            out.add(t);
-            addChip(row, t);
-        }
-    }
-
-    /**
-     * The subtitle panel: a compact card on the right, over the picture (the control bar is
-     * hidden while it is open). Sections: language, size, timing, source; one status line.
-     */
-    private void subtitlePanel() {
-        setShown(false);
-        subsAside(true);
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(22), dp(18), dp(22), dp(20));
-        col.setBackground(VbUi.round(0xF2111827, dp(18), 0, 0));
-        col.addView(VbUi.label(this, "Subtitles", 17, Color.WHITE, true));
-
-        final List<TextView> modes = new ArrayList<>();
-        choiceRow(chipRow(col, "LANGUAGE", 12), new String[]{"Off", "English", "فارسی", "Both"}, subMode, this::setSubMode, modes);
-
-        choiceRow(chipRow(col, "SIZE", 12), new String[]{"S", "M", "L", "XL"}, Vb.prefs().getInt("sub_size", 1), z -> {
-            Vb.prefs().edit().putInt("sub_size", z).apply();
-            applySubs();
-        }, new ArrayList<>());
-
-        LinearLayout timeRow = chipRow(col, "TIMING", 12);
-        TextView earlier = chip("−0.5 s");
-        earlier.setOnClickListener(v -> moveSubs(-500));
-        addChip(timeRow, earlier);
-        subTimeValue = VbUi.label(this, "", 13, Color.WHITE, true);
-        subTimeValue.setGravity(Gravity.CENTER);
-        timeRow.addView(subTimeValue, VbUi.lp(dp(64), -2, 0, 0, dp(6), 0));
-        TextView later = chip("+0.5 s");
-        later.setOnClickListener(v -> moveSubs(500));
-        addChip(timeRow, later);
-        TextView reset = chip("Reset");
-        reset.setOnClickListener(v -> moveSubs(-subOffset));
-        addChip(timeRow, reset);
-
-        LinearLayout srcRow = chipRow(col, "SOURCE", 12);
-        TextView otherEn = chip("Next English");
-        otherEn.setOnClickListener(v -> otherFile(VbSubs.EN));
-        addChip(srcRow, otherEn);
-        TextView otherFa = chip("Next فارسی");
-        otherFa.setOnClickListener(v -> otherFile(VbSubs.FA));
-        addChip(srcRow, otherFa);
-        if (!subHasOwn && prepared && !subLoading) {
-            // This stream has no subtitles to time anything by: offer a server that does.
-            TextView other = chip("Server with subtitles");
-            other.setOnClickListener(v -> {
-                if (subDialog != null) subDialog.dismiss();
-                serverWithSubs();
-            });
-            LinearLayout r2 = new LinearLayout(this);
-            addChip(r2, other);
-            col.addView(r2, VbUi.lp(-2, -2, 0, dp(8), 0, 0));
-        }
-
-        subInfo = VbUi.label(this, "", 12, VbUi.DIM, false);
-        subInfo.setLineSpacing(0, 1.15f);
-        col.addView(subInfo, VbUi.lp(-2, -2, 0, dp(16), 0, 0));
-
-        subDialog = new android.app.Dialog(this, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
-        subDialog.setContentView(col);
-        android.view.Window w = subDialog.getWindow();
-        if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
-            w.setDimAmount(0f);
-            w.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-            w.setLayout(dp(360), android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-            WindowManager.LayoutParams lp = w.getAttributes();
-            lp.x = dp(36);
-            w.setAttributes(lp);
-        }
-        subDialog.setOnDismissListener(d -> {
-            subInfo = null;
-            subTimeValue = null;
-            subsAside(false);
-            reveal(subBtn);
-        });
-        subDialog.show();
-        refreshSubPanel();
-        modes.get(subMode).requestFocus();
+    /** Never show these subtitles for this film again, and choose anew. */
+    private void otherSubs() {
+        java.util.Set<String> bad = subBanned();
+        boolean en = subMode == 1 || subMode == 3 || (subMode == 2 && subFa == null);
+        boolean fa = subMode == 2 || subMode == 3 || (subMode == 1 && subEn == null);
+        if (en && subEn != null && subEn.id != null) bad.add(subEn.id);
+        if (fa && subFa != null && subFa.id != null) bad.add(subFa.id);
+        android.content.SharedPreferences.Editor e = Vb.prefs().edit().putStringSet("subbad_" + key(), bad);
+        String ck = subCacheKey();
+        if (ck != null) e.remove(ck);
+        e.apply();
+        Log.i(TAG, "the viewer: these subtitles are wrong; " + bad.size() + " set aside for this title");
+        subKey = null;
+        if (prepared) loadSubs();
     }
 
     private boolean playing() {
@@ -1433,6 +1805,20 @@ public class VbPlayerActivity extends Activity {
         prepared = false;
         releaseNative();
         resumeAt = lastPos;
+        if (!loud && current != null) {
+            // Once more from the same stream if it simply broke; a stream that stalls is left at once.
+            if (retries < 1 && !why.startsWith("stalled") && !why.startsWith("reported")) {
+                retries++;
+                play(current);
+                return;
+            }
+            retries = 0;
+            Vb.serverResult(serverIdx, false, 0);
+            Vb.prefs().edit().remove(streamKey()).apply();
+            current = null;
+            another();
+            return;
+        }
         if (retries < 1) {
             retries++;
             find();
@@ -1474,10 +1860,13 @@ public class VbPlayerActivity extends Activity {
             if (d != C.TIME_UNSET && d > 0) webDur = d;
             webBuffered = exo.getBufferedPosition();
             webPaused = !exo.getPlayWhenReady();
+            starved = prepared && !webPaused && webBuffered - webPos < 15_000 && (webDur <= 0 || webBuffered < webDur - 2000);
             if (exo.getPlaybackState() == Player.STATE_BUFFERING) {
                 if (waitingSince == 0) {
                     waitingSince = nowMs;
                     spinner.setVisibility(View.VISIBLE);
+                    // A stop in the middle of watching (not the start, not after a seek).
+                    if (prepared && !webPaused && seekTarget < 0 && nowMs > smoothGraceUntil) stalls.add(nowMs);
                 }
             } else if (waitingSince != 0) {
                 waitingSince = 0;
@@ -1511,9 +1900,16 @@ public class VbPlayerActivity extends Activity {
             }
             if (webEnded) onCompletion();
         }
-        if (!failed && prepared && waitingSince > 0 && nowMs - waitingSince > STALL_MS) {
+        // With a spare in hand there is no reason to sit through a long stop, or through many short ones.
+        boolean spare = !loud && current != null && !spares.isEmpty();
+        while (!stalls.isEmpty() && nowMs - stalls.peekFirst() > 180_000) stalls.pollFirst();
+        if (!failed && prepared && waitingSince > 0 && nowMs - waitingSince > (spare ? 15_000 : STALL_MS)) {
             waitingSince = nowMs;
             playbackFailed("stalled");
+        } else if (!failed && prepared && !loud && current != null && stalls.size() >= 3 && lagSwitches < 3) {
+            lagSwitches++;
+            stalls.clear();
+            playbackFailed("stalled three times in three minutes");
         }
     }
 
@@ -1522,10 +1918,7 @@ public class VbPlayerActivity extends Activity {
     private void updateButtons() {
         boolean p = playing() || !prepared;
         playBtn.set(p ? Ctl.PAUSE : Ctl.PLAY, p ? "Pause" : "Play");
-        String sp = speed == Math.round(speed) ? String.valueOf(Math.round(speed)) : String.valueOf(speed);
-        speedBtn.setValue(sp + "×");
-        String srv = serverIdx < 0 ? "…" : Vb.SERVERS.get(serverIdx).name.replaceAll(" \\(.*\\)", "");
-        serverBtn.setValue(srv + (nat && natHeight > 0 ? "  " + natHeight + "p" : ""));
+        speedBtn.setValue(speedLabel(speed));
         // Short, so the pill stays small: the panel says the rest.
         String sub;
         if (subMode == 0) sub = "Off";
@@ -1545,14 +1938,24 @@ public class VbPlayerActivity extends Activity {
         else if (prepared) js("v.playbackRate=" + speed + ";");
     }
 
-    private void nextSpeed() {
-        int i = 2;
-        for (int k = 0; k < SPEEDS.length; k++) if (Math.abs(SPEEDS[k] - speed) < 0.01f) i = k;
-        speed = SPEEDS[(i + 1) % SPEEDS.length];
-        Vb.prefs().edit().putFloat("speed", speed).apply();
-        applySpeed();
-        updateButtons();
-        showControls();
+    /** Choose the speed from a list, the current one marked; it lasts until the player is left. */
+    private void pickSpeed() {
+        int checked = 2;
+        String[] labels = new String[SPEEDS.length];
+        for (int k = 0; k < SPEEDS.length; k++) {
+            labels[k] = SPEEDS[k] == 1f ? "Normal" : speedLabel(SPEEDS[k]);
+            if (Math.abs(SPEEDS[k] - speed) < 0.01f) checked = k;
+        }
+        Vb.MAIN.removeCallbacks(hide);
+        VbUi.choose(this, "Speed", null, labels, checked, which -> {
+            speed = SPEEDS[which];
+            applySpeed();
+            updateButtons();
+        }).setOnDismissListener(d -> scheduleHide());
+    }
+
+    private static String speedLabel(float v) {
+        return (v == Math.round(v) ? String.valueOf(Math.round(v)) : String.valueOf(v)) + "×";
     }
 
     private void say(String s) {
@@ -1612,10 +2015,16 @@ public class VbPlayerActivity extends Activity {
         showControls();
     }
 
-    /** Accumulate D-pad presses into one seek; holding the key speeds it up. */
-    private void nudge(int dir, int repeat) {
+    /**
+     * Accumulate presses into one seek. A held key steps five times a second whatever the remote's
+     * repeat rate, and the steps grow the longer it is held.
+     */
+    private void nudge(int dir) {
         if (!prepared || duration <= 0) return;
-        long step = repeat < 8 ? 10_000 : repeat < 25 ? 30_000 : 60_000;
+        long t = SystemClock.uptimeMillis();
+        if (heldMs > 0 && t - lastStepAt < HOLD_STEP_MS) return;
+        lastStepAt = t;
+        long step = heldMs < 1500 ? 10_000 : heldMs < 4000 ? 30_000 : 60_000;
         if (seekTarget < 0) seekTarget = lastPos;
         seekTarget = Math.max(0, Math.min(duration - 3000, seekTarget + dir * step));
         long delta = seekTarget - lastPos;
@@ -1640,36 +2049,6 @@ public class VbPlayerActivity extends Activity {
         seekTarget = -1;
         bar.setBubble(null);
         scheduleHide();
-    }
-
-    private void pickServer() {
-        // Best first, as the app ranks them, each with what has been seen of it.
-        final List<Integer> ranked = Vb.serverOrder();
-        String[] names = new String[ranked.size()];
-        int cur = 0;
-        for (int k = 0; k < names.length; k++) {
-            int i = ranked.get(k);
-            names[k] = Vb.SERVERS.get(i).name + "   —   " + Vb.serverSummary(i);
-            if (i == serverIdx) cur = k;
-        }
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Play from (best first)")
-                .setSingleChoiceItems(names, cur, (d, k) -> {
-                    final int which = ranked.get(k);
-                    d.dismiss();
-                    if (which == serverIdx && !failed) return;
-                    save();
-                    resumeAt = lastPos;
-                    failed = false;
-                    retries = 0;
-                    // The chosen one first; if it has nothing, carry on through the rest.
-                    order.clear();
-                    for (int i : Vb.serverOrder()) if (i != which) order.add(i);
-                    serverIdx = which;
-                    natBroken = false;
-                    find();
-                })
-                .show();
     }
 
     /** Go to the next (+1) or previous (-1) episode, across seasons. False if there is none. */
@@ -1702,7 +2081,11 @@ public class VbPlayerActivity extends Activity {
             if (e.getAction() == KeyEvent.ACTION_DOWN && shown && code != KeyEvent.KEYCODE_BACK) scheduleHide();
             return super.dispatchKeyEvent(e);
         }
-        if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
+        if (e.getAction() != KeyEvent.ACTION_DOWN) {
+            heldMs = 0;
+            return true;
+        }
+        heldMs = e.getEventTime() - e.getDownTime();
         int rep = e.getRepeatCount();
         boolean ok = code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
                 || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
@@ -1727,7 +2110,7 @@ public class VbPlayerActivity extends Activity {
             case KeyEvent.KEYCODE_MEDIA_REWIND:
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
                 reveal(bar);
-                nudge(code == KeyEvent.KEYCODE_MEDIA_REWIND ? -1 : 1, rep);
+                nudge(code == KeyEvent.KEYCODE_MEDIA_REWIND ? -1 : 1);
                 return true;
             case KeyEvent.KEYCODE_MEDIA_NEXT:
                 jump(1);
@@ -1739,13 +2122,13 @@ public class VbPlayerActivity extends Activity {
         if (failed && !row.contains(getCurrentFocus())) {
             // Nothing plays: OK tries again; Down reaches the buttons (another server).
             if (ok && rep == 0) toggle();
-            else if (code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_DPAD_UP) reveal(serverBtn);
+            else if (code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_DPAD_UP) reveal(subBtn);
             return true;
         }
         if (!shown) {
             if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 reveal(bar);
-                nudge(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1, rep);
+                nudge(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
             } else if (ok) {
                 if (rep == 0) {
                     toggle();
@@ -1762,7 +2145,7 @@ public class VbPlayerActivity extends Activity {
             switch (code) {
                 case KeyEvent.KEYCODE_DPAD_LEFT:
                 case KeyEvent.KEYCODE_DPAD_RIGHT:
-                    nudge(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1, rep);
+                    nudge(code == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1);
                     break;
                 case KeyEvent.KEYCODE_DPAD_DOWN:
                     if (seekTarget >= 0) commitSeekNow();
@@ -1854,6 +2237,7 @@ public class VbPlayerActivity extends Activity {
             super(c);
             density = c.getResources().getDisplayMetrics().density;
             setFocusable(true);
+            VbUi.noWash(this);
             setClickable(true);
             text.setTextSize(16 * c.getResources().getDisplayMetrics().scaledDensity);
             text.setTypeface(VbUi.font(null, true));
@@ -1960,6 +2344,7 @@ public class VbPlayerActivity extends Activity {
             this.kind = kind;
             this.name = name;
             setFocusable(true);
+            VbUi.noWash(this);
             setClickable(true);
             text.setTextSize(13 * c.getResources().getDisplayMetrics().scaledDensity);
             text.setTextAlign(Paint.Align.CENTER);

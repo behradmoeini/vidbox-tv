@@ -18,9 +18,14 @@ src/com/vidbox/tv/
   Vb.java                   catalogue (TMDB), stream servers, watch progress, watchlist
   VbUi.java                 the shared look: buttons, poster cards, focus, image loader
   VbBrowseActivity.java     Home rows; Movies, TV Shows, Genres, Watchlist, Search grids
+  VbKeyboard.java           the Search tab's own on-screen keyboard
   VbDetailActivity.java     one title: facts, buttons, episodes or similar films
   VbPlayerActivity.java     the player
-  VbSubs.java               subtitles: the stream's own, fitted files, machine Persian
+  VbHls.java                reads and checks a stream: whole film, sharpness, measured speed
+  VbSubs.java               subtitle files: reading, fetching, machine Persian
+  VbAudio.java              fetches and decodes stretches of a stream's sound
+  VbSync.java               lays subtitle lines against the sound: does this file belong, and where
+  VbSubAuto.java            chooses the subtitles for what is playing
   VbUpdate.java             self-update
 .github/workflows/build-apk.yml   builds, signs and publishes every push to main
 .github/scripts/progress.sh       the "build progress" status on the commit
@@ -32,11 +37,12 @@ web/                        companion web portal
 **Browse.** A tab bar (Home, Movies, TV Shows, Genres, Watchlist, Search). Home is a page of rows,
 each a title and a line of cards: Continue watching, trending films and series, in cinemas now,
 four streaming services, top rated. Each row loads on its own, so one slow list does not hold up
-the page. The other tabs are a six-column poster grid that loads more as you go down. Genres has
-a Films/Series switch followed by that kind's genres.
+the page. The other tabs are a seven-column poster grid that loads more as you go down. Genres has
+a Films/Series switch followed by that kind's genres. Search has the app's own keyboard (English or
+Persian letters); results follow the typing.
 
 **Detail.** Poster, a line of facts, the overview, and the buttons: Play (or Resume from where you
-stopped), Start over, Add to watchlist, Server. A series shows its seasons and a list of episodes,
+stopped), Start over, Add to watchlist. A series shows its seasons and a list of episodes,
 each marked watched or with its resume time; Play picks up the episode you were on, or the next one
 if you finished it. A film shows a row of similar films.
 
@@ -53,94 +59,94 @@ TV's graphics chip is weak, so this is one tiny image stretched over the screen 
 for free) and darkened by a colour filter in the same draw: no blur effect, no translucent layers.
 Moving around Home with it measured 19 ms a frame at the median and 24 ms at the 99th percentile.
 
-- Up from the first row or the top of a grid reaches the tabs.
+- The page moves only when it has to: a row already in full view leaves it still, one below comes up
+  just enough, one above comes down just enough. Two whole rows fit under the tabs. Sideways the same.
+- Holding OK on a title in Continue watching or the Watchlist takes it out (after a question).
+- Up from the first row or the top of a grid reaches the open tab.
 - Back from a page goes to its tab; Back on a tab goes to Home; Back on the Home tab leaves the app.
 - In the player (the same controls as «شبکه نمایش خانگی»: a floating bar with round buttons):
   Left/Right seek straight away (faster while held), OK pauses. With the bar up, Left/Right move
   along the buttons (previous episode, −10 s, play/pause, +10 s, next episode, then subtitles,
-  speed, server), Up reaches the seek line, Back hides the bar, and Back again leaves the player.
+  speed, “Problem?”), Up reaches the seek line, Back hides the bar, and Back again leaves the player.
 
 ## How playing works
 
-The stream servers are web pages with their own players, made for a mouse. Shown as they are on a
-TV they sit paused and muted waiting for a click, the remote does nothing useful, and adverts open
-over them. So the player opens the server's page out of sight in a WebView, taps the middle of it
-(many wait for a click), and blocks advert hosts, pop-ups and any attempt to navigate away. Once
-the page's `<video>` element has a film in it (longer than two minutes, so not an advert), only the
-picture is shown, full-screen, and that element is driven from the app: play, pause, seek, speed,
-and the position saved every five seconds for Resume.
+The viewer never chooses a server or a subtitle file. The player finds both by measuring, and
+changes them by itself when they turn out wrong. The numbers below were measured on real streams
+(December 2026), not assumed.
 
-### Native playback (ExoPlayer)
+### Finding the stream: a race
 
-The page is only needed to find the stream. The first HLS playlist (or film file) it asks for is
-handed, with the headers the page sent, to ExoPlayer (Media3, `libs/`), the same player
-«شبکه نمایش خانگی» uses. The page's own video is then muted and paused, and the picture comes
-from ExoPlayer on its own surface: the TV's hardware decoder, the best rendition the connection
-carries (it starts at the top instead of climbing up from the lowest, as the pages' web players
-do), and up to three minutes read ahead. The Server button shows the height being played
-(“1080p”). A playlist under two minutes is an advert and is skipped. If ExoPlayer cannot play the
-address within 15 seconds, or fails later, the page's own video plays it as before. `--es probe 0w`
-forces the page's video, to compare.
+The stream servers (`Vb.SERVERS`, 58 of them) are web pages with their own players. Most are dead
+for any given title, and which ones work changes by the day, so nothing is taken from the list's
+order. On Play:
 
-### Subtitles
+1. **Three pages at a time are opened out of sight**, side by side (a WebView lying under another
+   stops working), with sound impossible (`setMediaPlaybackRequiresUserGesture(true)`). A page
+   that asks for an HLS playlist or a film file has given its stream; a page silent for 6 s after
+   its first 9 s, or with nothing after 24 s, is closed and the next server takes its place.
+   Servers that worked for this title, then ones that have answered silently before, go first
+   (`Vb.scoutOrder`).
+2. **Every stream is checked before it is believed** (`VbHls.check`): the playlist is read, a live
+   stream, a clip under two minutes, or one shorter than 60% of the title's runtime is refused; the
+   rendition the screen can show is found; the start of a piece is downloaded, to see that it is
+   video a player can read (some servers wrap theirs in a picture file) and how fast it comes.
+3. **The first stream that passes plays**, in ExoPlayer (Media3, `libs/`), with the headers its
+   page sent. On the test device a film starts 6 to 9 s after Play. Scouting goes on until one
+   more good stream is in hand as a spare.
+4. **The address that played is kept** for eight hours. The next Play of that film or episode
+   checks it first (0.4 s) and starts from it in about 2 s, without waiting for any page.
 
-The servers' own subtitle menus are hidden with the rest of their pages, so the app draws its own
-(`VbSubs.java`), in a box inside the page over the picture, timed by the video's own clock.
+While it plays, the player watches itself: a stall of 15 s with a spare in hand (30 s without),
+three stalls in three minutes, or an error, and it moves to the spare, or races again, from the
+same moment. A stream that fails is forgotten and its server pushed back for six hours.
 
-A subtitle file found on the internet is timed for some copy of the film, and for another copy it
-is seconds or minutes out, so no downloaded file is trusted on its name. The timing known to be
-right is the stream's own: most servers carry subtitle tracks for the very file they play (VidLink
-has sixteen languages; English, no Persian). So:
+Only if nothing is found this way are the pages opened one at a time and clicked, as the app did
+before (40 s each); a server that needs a click, or plays only in its own page, is reached there.
 
-- **English** is the stream's own track, read from the page's video element. Nothing to adjust.
-- **Persian** is the stream's own if it has one. Otherwise files from OpenSubtitles (through the
-  public Stremio add-on, by IMDb id) are tried, and one is used only if its lines start at the same
-  moments as the stream's English lines, up to one shift and one stretch, which `VbSubs.align`
-  measures; a file that does not fit is skipped. If none fits, the English track is translated by
-  machine, line for line, so it keeps the stream's timing exactly; the button then says
-  “(machine)”. A translation is kept on disk, so a film is translated once.
-- Only when a server carries no track at all is a downloaded file shown without that check; the
-  Subtitles button then says “unchecked”, and the panel can move its timing (Earlier / Later /
-  Reset), take another file, or play from a server that carries subtitles (from the same
-  moment). The app remembers which servers carry subtitles and, while subtitles are on, tries
-  those first. Subtitle files the page itself fetches (`.vtt` / `.srt` named for English or
-  Persian) count as the stream's own, so they are found even while ExoPlayer plays.
+### Subtitles: checked against the film's sound
 
-The Subtitles panel sits in a corner: Off / English / فارسی / both, text size (Small to Extra
-large, kept for every film), timing, another file, and what is being shown and why. Lines that
-only describe a sound are left out.
+A subtitle file is timed for some copy of the film, and names say little: a file may be a minute
+out, made for another frame rate, or belong to another film. Servers' “own” tracks are often
+just such a file. So nothing is trusted on its name or its source (`VbSubAuto`):
 
-To check timing on a device, play with `--es probe 0c`: the log then has a `SUB` line every second
-with the film's clock and the text on screen, to compare with the stream's cue times.
+1. Candidates are collected: the stream's own tracks, and up to twelve English and twelve Persian
+   files from OpenSubtitles (public Stremio add-on, by IMDb id).
+2. **A stretch of the film's sound is fetched** from the stream itself (two and a half minutes
+   from the middle, the lightest rendition, a few seconds' work) and decoded (`VbAudio`).
+3. **Each file is laid against the sound** (`VbSync`): where there is speech (the voice band of
+   what is the same in both channels, less what differs) there should be lines. Every shift up to
+   three minutes either way, and the two usual frame-rate stretches, are tried. A file that
+   belongs shows one clear best place, and is moved there; one that does not shows none and is
+   dropped. Measured: files that belong score 7.5 to 11 (and 2.3 to 3.2 on the second measure),
+   also when 58 s out; another film's files stay under 5.8 and 2. The bar is 7 and 2 for a file
+   that lies nearly right, 9 and 2.5 for one that must be moved far or stretched.
+4. If the answer is not clear, another stretch from elsewhere in the film is fetched, up to four;
+   a file must then fit at the same place in all of them.
+5. English is the best file that fits; Persian the best Persian file that fits, and only if none
+   does, the fitted English translated by machine line for line. Nothing is shown before it has
+   passed. The answer is kept for that copy of the film, so the second time it is there at once.
 
-### Choosing the server
+The Subtitles button only chooses what is shown: Off / English / فارسی / both, and text size.
+There is nothing to time by hand.
 
-`Vb.SERVERS` holds the 35 servers movies7to.net lists, in its order (VidEasy first), then the
-seven the app had before that the site does not list, then sixteen players from the owner's
-list of sites (VidSrc.sh, Viduki 1–4, Vidly, VidJoy, AnyEmbed, 123Embed, Vumeto, VidSrc.rip,
-VidSrc.nl, and mirrors of VidFast, VidRock and Vidrift). That order is only where they start: the app
-measures each server while it plays and ranks them (`Vb.serverPenalty`) by, in this order of weight,
+### When it is still wrong
 
-1. **smooth playback**: the share of watching time spent stuck loading (not counting the moments
-   after the start or a seek), and how fast it starts;
-2. **quality**: the picture height it played at (1080p and up best);
-3. **subtitles of its own**, while subtitles are on.
+“Problem?” on the bar asks one question: the picture stops or looks poor (plays another stream
+from the same moment), the subtitles are wrong (sets those files aside for this title and chooses
+again), or this is not the right film (drops this stream for good and finds another).
 
-A server not tried yet sits between the known good and the known poor ones, so it gets a chance.
-The Server button lists them best first, each with what has been seen of it
-(“1080p · smooth · subtitles”). A server that fails is pushed back for six hours and then
-gets another chance. If a page gives no video within 40 seconds, or the video stalls for 30, the
-next server takes over from the same position. The Server button offers “Automatic” (the default)
-or pinning one server to be tried first.
-
-To see how each server does on a device, start a title with one server only and read the log:
+### Testing on a device
 
 ```bash
-adb shell am start -n com.vidbox.tv/.VbDetailActivity --el id 27205 --es type movie --ez play true --es probe 0
+adb shell am start -n com.vidbox.tv/.VbDetailActivity --el id 27205 --es type movie --ez play true
 adb logcat -s Vidbox
 ```
 
-`probe` is the server's index in `Vb.SERVERS`; the log says `PROBE 0 OK …` or `PROBE 0 FAIL …`.
+The log names every server looked at and why it was dropped, what each stream measured, and every
+subtitle candidate's score. `--es probe <n>` plays from server `n` of `Vb.SERVERS` only, the old
+way; `--es probe l` skips the race; `--es probe x` breaks the stream after 40 s, to see the move to
+another.
 
 ## Build and install
 

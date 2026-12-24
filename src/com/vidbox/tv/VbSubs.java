@@ -59,6 +59,8 @@ final class VbSubs {
         boolean checked;
         /** Translated by machine from another track. */
         boolean machine;
+        /** What it is, for remembering it: the file's address, "own:en", "mt:" and the English it came from. */
+        String id;
     }
 
     /** A track read from the page's video element: {@code [[start,end,"text"],...]} in milliseconds. */
@@ -158,8 +160,17 @@ final class VbSubs {
             out.add(c);
         }
         Collections.sort(out, (a, b) -> a.start - b.start);
+        // The translator's name and where the file was downloaded from, at the two ends of a file.
+        for (int i = out.size() - 1; i >= 0; i--) {
+            if ((i < 6 || i >= out.size() - 6) && SIGNED.matcher(out.get(i).text).find()) out.remove(i);
+        }
         return out;
     }
+
+    private static final Pattern SIGNED = Pattern.compile(
+            "ترجمه|مترجم|زیرنویس|زيرنويس"
+                    + "|دانلود|کانال|كانال|تلگرام|تقدیم"
+                    + "|(?i)translated by|subtitle[sd]? by|synced? (and|&) corrected|sync(ed)? by|subs? by");
 
     private static int ms(Matcher m, int g) {
         String frac = (m.group(g + 3) + "00").substring(0, 3);
