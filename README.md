@@ -93,6 +93,8 @@ order. On Play:
    stream, a clip under two minutes, or one shorter than 60% of the title's runtime is refused; the
    rendition the screen can show is found; the start of a piece is downloaded, to see that it is
    video a player can read (some servers wrap theirs in a picture file) and how fast it comes.
+   That piece must hold **a picture**: some servers' pages ask for the sound and the picture as two
+   playlists, and the sound alone looks like a whole film (seen 2026-12-25, Cinezo).
    Then it is **listened to** (`VbAudio.listen`): a piece from inside the film is decoded, and a
    stream with no sound track, or one silent in three places, is refused (some servers' playlists
    carry the picture alone). The player checks once more that it has sound this TV can play. A
@@ -104,7 +106,8 @@ order. On Play:
    checks it first (0.4 s) and starts from it in about 2 s, without waiting for any page.
 
 While it plays, the player watches itself: a stall of 15 s with a spare in hand (30 s without),
-three stalls in three minutes, or an error, and it moves to the spare, or races again, from the
+three stalls in three minutes, an error, or sound going on for 5 s without a new frame on the screen
+(that server is not tried again for this title), and it moves to the spare, or races again, from the
 same moment. A stream that fails is forgotten and its server pushed back for six hours.
 
 Only if nothing is found this way are the pages opened one at a time and clicked, as the app did
@@ -151,8 +154,8 @@ adb logcat -s Vidbox
 
 The log names every server looked at and why it was dropped, what each stream measured, and every
 subtitle candidate's score. `--es probe <n>` plays from server `n` of `Vb.SERVERS` only, the old
-way; `--es probe l` skips the race; `--es probe x` breaks the stream after 40 s, to see the move to
-another.
+way; `--es probe l` skips the race; `--es probe x` breaks the stream after 40 s, `--es probe v` takes
+its picture away after 20 s, to see the move to another.
 
 ## Build and install
 

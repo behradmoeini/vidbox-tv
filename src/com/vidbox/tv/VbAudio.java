@@ -82,7 +82,7 @@ final class VbAudio {
     }
 
     /** What listening to a stream found. UNKNOWN: it could not be told from here; the player will see. */
-    enum Heard { SOUND, NO_TRACK, SILENT, UNKNOWN }
+    enum Heard { SOUND, NO_TRACK, SILENT, NO_PICTURE, UNKNOWN }
 
     /** Louder than this (of 32767) is sound; an empty track is all zeros or within a hair of it. */
     private static final int QUIET = 33;
@@ -125,6 +125,54 @@ final class VbAudio {
         return last;
     }
 
+    /**
+     * Does the stream have a picture? {@code start}: the beginning of a piece already fetched, or
+     * null. When that shows none, a whole piece from inside the film has to show none either
+     * before the answer is no; what cannot be told from here is left to the player. Also notes
+     * the picture's height when the playlist did not give it.
+     */
+    static boolean hasPicture(VbHls.Stream s, byte[] start) {
+        VbHls.Playlist p = s.top;
+        if (p.unreadable || p.segs.isEmpty()) return true;
+        try {
+            byte[] init = p.initUrl == null ? new byte[0] : VbHls.bytes(p.initUrl, s.headers, p.initOff, p.initLen, 4_000_000);
+            if (start != null && picture(s, init, start)) return true;
+            return picture(s, init, piece(s, p.segs.get((int) (p.segs.size() * 0.35))));
+        } catch (Throwable e) {
+            Log.i(TAG, "looking for a picture: " + e);
+            return true;
+        }
+    }
+
+    /** False only when the data was understood and has no picture in it. */
+    private static boolean picture(VbHls.Stream s, byte[] init, byte[] data) throws Exception {
+        File f = File.createTempFile("vblook", ".bin", Vb.cacheFile(".").getCanonicalFile());
+        MediaExtractor ex = new MediaExtractor();
+        try {
+            try (OutputStream out = new FileOutputStream(f)) {
+                out.write(init);
+                out.write(data);
+            }
+            ex.setDataSource(f.getPath());
+            if (ex.getTrackCount() == 0) return true;
+            MediaFormat v = videoTrack(ex);
+            if (v == null) return false;
+            if (s.height == 0 && v.containsKey(MediaFormat.KEY_HEIGHT)) s.height = v.getInteger(MediaFormat.KEY_HEIGHT);
+            return true;
+        } finally {
+            ex.release();
+            f.delete();
+        }
+    }
+
+    private static MediaFormat videoTrack(MediaExtractor ex) {
+        for (int i = 0; i < ex.getTrackCount(); i++) {
+            String mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+            if (mime != null && mime.startsWith("video/")) return ex.getTrackFormat(i);
+        }
+        return null;
+    }
+
     private static final ExecutorService LISTEN = Executors.newCachedThreadPool();
 
     /** Up to eight seconds of the sound in {@code source}; stops at the first that can be heard. */
@@ -134,6 +182,8 @@ final class VbAudio {
         try {
             if (headers != null) ex.setDataSource(source, headers);
             else ex.setDataSource(source);
+            // One file holds everything: with tracks but none of them a picture, it is not a film.
+            if (inside && ex.getTrackCount() > 0 && videoTrack(ex) == null) return Heard.NO_PICTURE;
             MediaFormat fmt = null;
             for (int i = 0; i < ex.getTrackCount() && fmt == null; i++) {
                 String mime = ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME);

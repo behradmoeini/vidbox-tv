@@ -428,6 +428,7 @@ public class VbPlayerActivity extends Activity {
         races = 0;
         lagSwitches = 0;
         everPlayed = false;
+        blind.clear();
         muteCand = null;
         muteAllowed = false;
         dropSpares();
@@ -470,6 +471,12 @@ public class VbPlayerActivity extends Activity {
     private boolean racing, loud, everPlayed;
     private long raceStarted, firstFound, playingSince;
     private int raceId, races, extraScouts, runtimeMin, lagSwitches;
+    /** Servers whose stream for this film showed no picture: not looked at again for it. */
+    private final java.util.Set<Integer> blind = new java.util.HashSet<>();
+    /** While playing: the frames shown so far, and since when that number has stood still. */
+    private int picFrames;
+    private long picSince;
+    private static final long NO_PICTURE_MS = 5_000;
     private final java.util.ArrayDeque<Long> stalls = new java.util.ArrayDeque<>();
 
     private void resetPlayback() {
@@ -513,6 +520,7 @@ public class VbPlayerActivity extends Activity {
         pageSubFiles = new java.util.concurrent.CopyOnWriteArrayList<>();
         queue.clear();
         queue.addAll(Vb.scoutOrder(item.type, item.id));
+        queue.removeAll(blind);
         Log.i(TAG, "race " + races + ": looking at " + queue.size() + " servers, " + PAR + " at a time");
         if (probeFlags.contains("l")) {
             loudPath("asked to (test)");
@@ -590,6 +598,7 @@ public class VbPlayerActivity extends Activity {
         long t0 = System.currentTimeMillis();
         VbAudio.Heard heard = VbAudio.listen(st);
         Log.i(TAG, "listening: " + heard + " in " + (System.currentTimeMillis() - t0) + " ms");
+        if (heard == VbAudio.Heard.NO_PICTURE) throw new VbHls.Refused("it is sound alone, without a picture", false);
         if (heard == VbAudio.Heard.NO_TRACK || heard == VbAudio.Heard.SILENT) {
             VbHls.Refused r = new VbHls.Refused(heard == VbAudio.Heard.SILENT ? "its sound is silent" : "it has no sound", false);
             r.mute = st;
@@ -752,6 +761,7 @@ public class VbPlayerActivity extends Activity {
 
     /** The stream being started would not play after all. */
     private void candFailed(String why) {
+        if (why.startsWith("no picture")) blind.add(serverIdx);
         Log.i(TAG, "race: " + (serverIdx < 0 ? "?" : Vb.SERVERS.get(serverIdx).name) + " would not play (" + why + ")");
         if (serverIdx >= 0) Vb.serverResult(serverIdx, false, 0);
         Vb.prefs().edit().remove(streamKey()).apply();
@@ -1322,6 +1332,10 @@ public class VbPlayerActivity extends Activity {
                         nativeFailed(gen, "no sound this device can play");
                         return;
                     }
+                    if (!exo.getCurrentTracks().isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                        nativeFailed(gen, "no picture this device can show");
+                        return;
+                    }
                     nativeReady();
                 } else if (state == Player.STATE_ENDED && nat) {
                     webEnded = true;
@@ -1373,6 +1387,8 @@ public class VbPlayerActivity extends Activity {
 
     private void nativeReady() {
         nat = true;
+        picFrames = -1;
+        picSince = System.currentTimeMillis();
         prepared = true;
         smoothGraceUntil = System.currentTimeMillis() + 6000;
         if (smoothServer != serverIdx) flushSmooth();
@@ -1396,6 +1412,14 @@ public class VbPlayerActivity extends Activity {
                 Vb.MAIN.postDelayed(() -> {
                     if (current == was && prepared) playbackFailed("stalled (test)");
                 }, 40_000);
+            }
+            if (probeFlags.contains("v")) {
+                probeFlags = probeFlags.replace("v", "");
+                final ExoPlayer mine = exo;
+                Vb.MAIN.postDelayed(() -> {
+                    if (exo == mine) exo.setTrackSelectionParameters(exo.getTrackSelectionParameters().buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build());
+                }, 20_000);
             }
             // A spare needs no page: it is an address that has been checked.
             for (Cand c : spares) {
@@ -1861,12 +1885,13 @@ public class VbPlayerActivity extends Activity {
         resumeAt = lastPos;
         if (!loud && current != null) {
             // Once more from the same stream if it simply broke; a stream that stalls is left at once.
-            if (retries < 1 && !why.startsWith("stalled") && !why.startsWith("reported")) {
+            if (retries < 1 && !why.startsWith("stalled") && !why.startsWith("reported") && !why.startsWith("no picture")) {
                 retries++;
                 play(current);
                 return;
             }
             retries = 0;
+            if (why.startsWith("no picture")) blind.add(serverIdx);
             Vb.serverResult(serverIdx, false, 0);
             Vb.prefs().edit().remove(streamKey()).apply();
             current = null;
@@ -1898,6 +1923,26 @@ public class VbPlayerActivity extends Activity {
         if (prepared && duration > 0 && item != null && lastPos > 0) Vb.savePosition(key(), lastPos, duration);
     }
 
+    /**
+     * The film is running (its clock and sound), but no new frame has reached the screen for some
+     * seconds. Not judged in the last minute: some films' sound outlasts their picture.
+     */
+    private boolean pictureGone(long nowMs) {
+        androidx.media3.exoplayer.DecoderCounters c = exo.getVideoDecoderCounters();
+        int frames = 0;
+        if (c != null) {
+            c.ensureUpdated();
+            frames = c.renderedOutputBufferCount;
+        }
+        boolean running = prepared && !failed && seekTarget < 0 && exo.isPlaying() && (webDur <= 0 || webPos < webDur - 60_000);
+        if (!running || frames != picFrames) {
+            picFrames = frames;
+            picSince = nowMs;
+            return false;
+        }
+        return nowMs - picSince > NO_PICTURE_MS;
+    }
+
     private void onTick() {
         long nowMs = System.currentTimeMillis();
         long dt = smoothTick == 0 ? 0 : Math.min(nowMs - smoothTick, 1000);
@@ -1925,6 +1970,11 @@ public class VbPlayerActivity extends Activity {
             } else if (waitingSince != 0) {
                 waitingSince = 0;
                 spinner.setVisibility(View.GONE);
+            }
+            if (pictureGone(nowMs)) {
+                if (loud) natBroken = true; // let the page's own video try
+                playbackFailed("no picture for " + (nowMs - picSince) / 1000 + " s while the sound went on");
+                return;
             }
         }
         if (prepared) {

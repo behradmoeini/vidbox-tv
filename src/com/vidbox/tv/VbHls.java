@@ -179,12 +179,15 @@ final class VbHls {
         }
         // Its first real piece, as fast as it comes.
         Seg first = s.top.segs.get(Math.min(1, s.top.segs.size() - 1));
-        byte[] head = new byte[2048];
+        byte[] head = new byte[1_500_000];
         long[] got = sample(first.url, headers, first.off, first.len, 1_500_000, 2500, head);
         // Some servers wrap their pieces in a picture file's header, which no player here can read.
-        if (first.keyUrl == null && !looksLikeMedia(head, (int) Math.min(got[0], head.length))) {
+        if (first.keyUrl == null && !looksLikeMedia(head, (int) Math.min(got[0], 2048))) {
             throw new Refused("its pieces are not video as a player knows it", false);
         }
+        // A server's page may ask for the sound and the picture apart; its sound alone also reads as a whole film.
+        byte[] start = first.keyUrl != null ? null : java.util.Arrays.copyOf(head, (int) Math.min(got[0], head.length));
+        if (!VbAudio.hasPicture(s, start)) throw new Refused("it is sound alone, without a picture", false);
         s.mbps = speed(got);
         s.needMbps = s.bandwidth > 0 ? s.bandwidth / 1e6 : (got[3] == 1 && first.dur > 0 ? got[0] * 8 / first.dur / 1e6 : 0);
         s.checkMs = System.currentTimeMillis() - t0;
