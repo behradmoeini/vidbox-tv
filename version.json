@@ -1,7 +1,7 @@
 {
-  "version_code": 1026,
-  "version_name": "1.0.26",
+  "version_code": 1027,
+  "version_name": "1.0.27",
   "apk_url": "https://github.com/behradmoeini/vidbox-tv/releases/download/latest/VidboxTV.apk",
-  "release_url": "https://github.com/behradmoeini/vidbox-tv/releases/tag/v1.0.26",
-  "notes": ["Watch now asks before it updates, and shows you what is new first.","After every update, Watch tells you what changed."]
+  "release_url": "https://github.com/behradmoeini/vidbox-tv/releases/tag/v1.0.27",
+  "notes": ["Watch no longer starts a film that has sound but no picture.","If the picture disappears while you watch, Watch moves to another source by itself."]
 }
