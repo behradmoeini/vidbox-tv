@@ -1,0 +1,101 @@
+name: Release
+
+# Builds the app from its private code and publishes it here. Started by scripts/release.sh in the
+# private repo. Never add a pull_request trigger: this repo holds the signing key.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch or commit; only main is published"
+        default: main
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  LOG_KEY: ${{ secrets.LOG_KEY }}
+  CODE_REPO: behradmoeini/vidbox-tv-code
+  REF: ${{ inputs.ref }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: read }
+    outputs:
+      commit: ${{ steps.code.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { persist-credentials: false }
+      - name: Fetch the code
+        id: code
+        env: { CODE_KEY: "${{ secrets.CODE_KEY }}", GH_TOKEN: "${{ github.token }}" }
+        run: |
+          BASE="$(gh release download latest -p code-commit.txt -O - 2> /dev/null || true)"
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || BASE=""
+          echo "NOTES_BASE=$BASE" >> "$GITHUB_ENV"
+          BASE="$BASE" bash .github/scripts/fetch-code.sh "$REF"
+          echo "commit=$(git -C code rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Check the what's-new lines
+        if: inputs.ref == 'main'
+        working-directory: code
+        run: .github/scripts/notes.sh check app/assets/whats-new.txt src app libs
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: '17' }
+      - name: Build
+        working-directory: code
+        env:
+          KEYSTORE: ${{ secrets.VB_KEYSTORE_BASE64 }}
+          VB_KS_PASS: ${{ secrets.VB_KEYSTORE_PASSWORD }}
+          VB_ALIAS: ${{ secrets.VB_KEY_ALIAS }}
+          VB_KEY_PASS: ${{ secrets.VB_KEY_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE" ] || { echo "::error::VB_KEYSTORE_BASE64 is not set: installed copies could not update"; exit 1; }
+          export VB_KS="$RUNNER_TEMP/release.jks" ANDROID_HOME="$ANDROID_SDK_ROOT"
+          base64 -d <<< "$KEYSTORE" > "$VB_KS"; unset KEYSTORE
+          # 1.0.32 was the last one of the old workflow; the number only ever grows
+          N=$((40 + GITHUB_RUN_NUMBER)); export VC=$((1000 + N)) VN="1.0.$N"
+          bash ../.github/scripts/quiet.sh apk ./scripts/build.sh
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          "$BT/apksigner" verify --print-certs build/VidboxTV.apk | grep 'SHA-256 digest'
+          mkdir ../dist; cp build/VidboxTV.apk ../dist/
+          url="https://github.com/$GITHUB_REPOSITORY/releases"
+          jq -n --argjson vc "$VC" --arg vn "$VN" --arg url "$url" --argjson notes "$(.github/scripts/notes.sh json app/assets/whats-new.txt)" \
+            '{version_code: $vc, version_name: $vn, apk_url: ($url + "/download/latest/VidboxTV.apk"), release_url: ($url + "/tag/v" + $vn), notes: $notes}' > ../dist/version.json
+          cat ../dist/version.json
+      - uses: actions/upload-artifact@v4
+        with: { name: dist, path: dist, retention-days: 1 }
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with: { name: log-build, path: logs/, retention-days: 3, if-no-files-found: ignore }
+
+  release:
+    needs: build
+    if: inputs.ref == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { contents: write }
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { name: dist, path: dist }
+      - name: Publish
+        run: |
+          VN="$(jq -r .version_name dist/version.json)"
+          jq -r '.notes[] | "- " + .' dist/version.json > notes.md
+          echo "${{ needs.build.outputs.commit }}" > code-commit.txt
+          gh release create "v$VN" dist/VidboxTV.apk dist/version.json --title "Watch $VN" --notes-file notes.md
+          gh release view latest > /dev/null 2>&1 || gh release create latest --latest=false --title "Newest version" --notes "VidboxTV.apk here is always the newest build."
+          gh release upload latest dist/VidboxTV.apk dist/version.json code-commit.txt --clobber
+      # Last, so the app never reads a manifest that points at an APK not yet published
+      - name: Tell the app
+        run: |
+          cp dist/version.json version.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.json && git commit -qm "Version $(jq -r .version_name version.json)" && git push -q
