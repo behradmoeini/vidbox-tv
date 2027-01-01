@@ -1,10 +1,9 @@
 {
-  "version_code": 1043,
-  "version_name": "1.0.43",
+  "version_code": 1044,
+  "version_name": "1.0.44",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.43",
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.44",
   "notes": [
-    "Watch has a new logo, on your home screen and inside the app.",
-    "Updates no longer install by themselves. When you press Update, it happens right then, and only then."
+    "A cleaner top bar: just the logo, without the name beside it or the version number."
   ]
 }
