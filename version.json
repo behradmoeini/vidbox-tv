@@ -1,11 +1,10 @@
 {
-  "version_code": 1046,
-  "version_name": "1.0.46",
+  "version_code": 1047,
+  "version_name": "1.0.47",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.46",
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.47",
   "notes": [
-    "Films that belong together, like Harry Potter, now stand side by side in order on each film's page.",
-    "Skip intro: press OK while a series' opening plays. It shows for episodes whose opening time is known.",
-    "New episode: a mark on the series you are watching or have in your watchlist when a new episode is out."
+    "Skip intro now knows the opening of more episodes.",
+    "It no longer shows when the copy being played is a different cut, where it could skip part of the story."
   ]
 }
