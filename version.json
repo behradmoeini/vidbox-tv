@@ -1,7 +1,9 @@
 {
-  "version_code": 1032,
-  "version_name": "1.0.32",
+  "version_code": 1042,
+  "version_name": "1.0.42",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.32",
-  "notes": ["Updates no longer get in your way. From the next one on, press Update and keep watching: it installs by itself after you leave Watch.","On older devices, updates install as before."]
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.42",
+  "notes": [
+    "Small bug fixes"
+  ]
 }
