@@ -1,12 +1,12 @@
 {
-  "version_code": 1048,
-  "version_name": "1.0.48",
+  "version_code": 1049,
+  "version_name": "1.0.49",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.48",
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.49",
   "notes": [
-    "Subtitles are now also checked against the words spoken in the film, so a wrong file is caught more surely.",
-    "While the film plays they are checked again every few minutes, and moved back if they slip out of time.",
-    "“Problem?” then “The subtitles are wrong” now checks first at the moment you are watching.",
-    "The first film after this update prepares this in the background: a one-time download of about 35 MB."
+    "Skip intro now works on series nobody has timed yet, usually from the second episode you watch.",
+    "English and Persian subtitles now come and go together.",
+    "The picture behind the page is now smoothly blurred.",
+    "The name under the player's buttons is no longer cut off."
   ]
 }
