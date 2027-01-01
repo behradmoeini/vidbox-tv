@@ -60,11 +60,11 @@ jobs:
           N=$((40 + GITHUB_RUN_NUMBER)); export VC=$((1000 + N)) VN="1.0.$N"
           bash ../.github/scripts/quiet.sh apk ./scripts/build.sh
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          "$BT/apksigner" verify --print-certs build/VidboxTV.apk | grep 'SHA-256 digest'
-          mkdir ../dist; cp build/VidboxTV.apk ../dist/
+          "$BT/apksigner" verify --print-certs build/Watch.apk | grep 'SHA-256 digest'
+          mkdir ../dist; cp build/Watch.apk ../dist/
           url="https://github.com/$GITHUB_REPOSITORY/releases"
           jq -n --argjson vc "$VC" --arg vn "$VN" --arg url "$url" --argjson notes "$(.github/scripts/notes.sh json app/assets/whats-new.txt)" \
-            '{version_code: $vc, version_name: $vn, apk_url: ($url + "/download/latest/VidboxTV.apk"), release_url: ($url + "/tag/v" + $vn), notes: $notes}' > ../dist/version.json
+            '{version_code: $vc, version_name: $vn, apk_url: ($url + "/download/latest/Watch.apk"), release_url: ($url + "/tag/v" + $vn), notes: $notes}' > ../dist/version.json
           cat ../dist/version.json
       - uses: actions/upload-artifact@v4
         with: { name: dist, path: dist, retention-days: 1 }
@@ -89,9 +89,9 @@ jobs:
           VN="$(jq -r .version_name dist/version.json)"
           jq -r '.notes[] | "- " + .' dist/version.json > notes.md
           echo "${{ needs.build.outputs.commit }}" > code-commit.txt
-          gh release create "v$VN" dist/VidboxTV.apk dist/version.json --title "Watch $VN" --notes-file notes.md
-          gh release view latest > /dev/null 2>&1 || gh release create latest --latest=false --title "Newest version" --notes "VidboxTV.apk here is always the newest build."
-          gh release upload latest dist/VidboxTV.apk dist/version.json code-commit.txt --clobber
+          gh release create "v$VN" dist/Watch.apk dist/version.json --title "Watch $VN" --notes-file notes.md
+          gh release view latest > /dev/null 2>&1 || gh release create latest --latest=false --title "Newest version" --notes "Watch.apk here is always the newest build."
+          gh release upload latest dist/Watch.apk dist/version.json code-commit.txt --clobber
       # Last, so the app never reads a manifest that points at an APK not yet published
       - name: Tell the app
         run: |
