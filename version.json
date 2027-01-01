@@ -1,9 +1,11 @@
 {
-  "version_code": 1045,
-  "version_name": "1.0.45",
+  "version_code": 1046,
+  "version_name": "1.0.46",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.45",
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.46",
   "notes": [
-    "The Top rated films and Top rated series rows are gone from the home page."
+    "Films that belong together, like Harry Potter, now stand side by side in order on each film's page.",
+    "Skip intro: press OK while a series' opening plays. It shows for episodes whose opening time is known.",
+    "New episode: a mark on the series you are watching or have in your watchlist when a new episode is out."
   ]
 }
