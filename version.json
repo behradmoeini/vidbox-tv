@@ -1,9 +1,9 @@
 {
-  "version_code": 1054,
-  "version_name": "1.0.54",
+  "version_code": 1055,
+  "version_name": "1.0.55",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.54",
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.55",
   "notes": [
-    "The line under the title no longer says \"No opening found\" while the opening is still being looked for."
+    "In Persian subtitles, dashes, full stops and exclamation marks are now on the correct side of the line."
   ]
 }
