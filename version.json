@@ -1,10 +1,9 @@
 {
-  "version_code": 1053,
-  "version_name": "1.0.53",
+  "version_code": 1054,
+  "version_name": "1.0.54",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.53",
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.54",
   "notes": [
-    "Skip intro now works from the first episode on a growing list of series. New ones are added every night.",
-    "Skip intro no longer goes missing when the connection is busy."
+    "The line under the title no longer says \"No opening found\" while the opening is still being looked for."
   ]
 }
