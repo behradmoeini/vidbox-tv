@@ -10,6 +10,7 @@ on:
     inputs:
       minutes: { description: "How long to go on", default: '240' }
       ref: { description: "Branch of the code", default: main }
+      look: { description: "Keep the app's log, encrypted", type: boolean, default: false }
 
 permissions:
   contents: write
@@ -59,6 +60,16 @@ jobs:
           sleep 5; adb root; sleep 3; adb wait-for-device; adb install -r code/build/Watch.apk | tail -1
       - name: Listen
         run: bash .github/scripts/quiet.sh listen python3 -u code/scripts/openings.py openings "${{ inputs.minutes || '240' }}" emulator-5554
+      # Why a server gave no video here: the app's own log, encrypted like the other logs (these are public).
+      - name: The app's log
+        if: always() && inputs.look
+        run: |
+          mkdir -p logs; adb -s emulator-5554 logcat -d -s Vidbox:V chromium:V AndroidRuntime:E > "$RUNNER_TEMP/app.log" || true
+          adb -s emulator-5554 exec-out screencap -p > "$RUNNER_TEMP/screen.png" || true
+          tar cz -C "$RUNNER_TEMP" app.log screen.png emu.log | openssl enc -aes-256-cbc -pbkdf2 -pass env:LOG_KEY -out logs/look.enc
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.look
+        with: { name: look, path: logs/look.enc, retention-days: 1 }
       - name: Keep what was learnt
         if: always()
         run: |
