@@ -1,19 +1,4 @@
 {
-"117488/4": {
-"day": 20820,
-"is": "no stream",
-"name": "Yellowjackets"
-},
-"210178/2": {
-"day": 20820,
-"is": "no stream",
-"name": "Black Snow"
-},
-"249037/1": {
-"day": 20820,
-"is": "no stream",
-"name": "The Twin"
-},
 "259909/2": {
 "day": 20820,
 "is": "ok",
@@ -28,10 +13,5 @@
 "day": 20820,
 "is": "ok",
 "name": "The Day"
-},
-"46195/5": {
-"day": 20820,
-"is": "no stream",
-"name": "MONOGATARI Series"
 }
 }

@@ -56,7 +56,10 @@ jobs:
           S="$ANDROID_SDK_ROOT"; M="$S/cmdline-tools/latest/bin"
           (yes || true) | "$M/sdkmanager" --install emulator "system-images;android-34;google_apis;x86_64" > /dev/null
           export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME" # the two tools disagree on where it is
-          echo no | "$M/avdmanager" create avd -n ear -k "system-images;android-34;google_apis;x86_64" -d pixel_5 > /dev/null
+          echo no | "$M/avdmanager" create avd -n ear -k "system-images;android-34;google_apis;x86_64" > /dev/null
+          # A small screen: everything is drawn by the processor, and its drawing thread has crashed under a big one.
+          printf 'hw.lcd.width=640\nhw.lcd.height=360\nhw.lcd.density=120\nhw.keyboard=yes\n' > "$RUNNER_TEMP/lcd"
+          C="$ANDROID_AVD_HOME/ear.avd/config.ini"; grep -vE '^(hw\.lcd|skin|hw\.keyboard)' "$C" > "$RUNNER_TEMP/c"; cat "$RUNNER_TEMP/c" "$RUNNER_TEMP/lcd" > "$C"
           nohup bash -c "$EMULATOR" > /dev/null 2>&1 &
           export PATH="$S/platform-tools:$PATH"; echo "$S/platform-tools" >> "$GITHUB_PATH"
           timeout 300 adb wait-for-device || { tail -30 "$RUNNER_TEMP/emu.log"; exit 1; }
