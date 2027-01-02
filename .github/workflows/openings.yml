@@ -59,14 +59,15 @@ jobs:
           for i in $(seq 1 120); do [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
           sleep 5; adb root; sleep 3; adb wait-for-device; adb install -r code/build/Watch.apk | tail -1
       - name: Listen
+        env: { LOOK: "${{ inputs.look && format('{0}/look', runner.temp) || '' }}" }
         run: bash .github/scripts/quiet.sh listen python3 -u code/scripts/openings.py openings "${{ inputs.minutes || '240' }}" emulator-5554
-      # Why a server gave no video here: the app's own log, encrypted like the other logs (these are public).
+      # What went wrong: the app's own log, encrypted like the other logs (these are public).
       - name: The app's log
         if: always() && inputs.look
+        timeout-minutes: 2
         run: |
-          mkdir -p logs; adb -s emulator-5554 logcat -d -s Vidbox:V chromium:V AndroidRuntime:E > "$RUNNER_TEMP/app.log" || true
-          adb -s emulator-5554 exec-out screencap -p > "$RUNNER_TEMP/screen.png" || true
-          tar cz -C "$RUNNER_TEMP" app.log screen.png emu.log | openssl enc -aes-256-cbc -pbkdf2 -pass env:LOG_KEY -out logs/look.enc
+          mkdir -p logs "$RUNNER_TEMP/look"; cp "$RUNNER_TEMP/emu.log" "$RUNNER_TEMP/look/"; sudo dmesg | tail -40 > "$RUNNER_TEMP/look/dmesg.txt"
+          tar cz -C "$RUNNER_TEMP" look | openssl enc -aes-256-cbc -pbkdf2 -pass env:LOG_KEY -out logs/look.enc
       - uses: actions/upload-artifact@v4
         if: always() && inputs.look
         with: { name: look, path: logs/look.enc, retention-days: 1 }
