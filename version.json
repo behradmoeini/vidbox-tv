@@ -1,11 +1,10 @@
 {
-  "version_code": 1052,
-  "version_name": "1.0.52",
+  "version_code": 1053,
+  "version_name": "1.0.53",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.52",
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.53",
   "notes": [
-    "Skip intro no longer appears over the story in episodes that begin without an opening.",
-    "Skip intro is found much sooner, and on more series.",
-    "Stray numbers no longer appear under some subtitles."
+    "Skip intro now works from the first episode on a growing list of series. New ones are added every night.",
+    "Skip intro no longer goes missing when the connection is busy."
   ]
 }
