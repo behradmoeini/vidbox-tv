@@ -50,10 +50,11 @@ jobs:
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
           S="$ANDROID_SDK_ROOT"; M="$S/cmdline-tools/latest/bin"
           (yes || true) | "$M/sdkmanager" --install emulator "system-images;android-34;google_apis;x86_64" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME" # the two tools disagree on where it is
           echo no | "$M/avdmanager" create avd -n ear -k "system-images;android-34;google_apis;x86_64" -d pixel_5 > /dev/null
           nohup "$S/emulator/emulator" -avd ear -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -memory 4096 -gpu swiftshader_indirect > "$RUNNER_TEMP/emu.log" 2>&1 &
           export PATH="$S/platform-tools:$PATH"; echo "$S/platform-tools" >> "$GITHUB_PATH"
-          timeout 300 adb wait-for-device
+          timeout 300 adb wait-for-device || { tail -30 "$RUNNER_TEMP/emu.log"; exit 1; }
           for i in $(seq 1 120); do [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
           sleep 5; adb root; sleep 3; adb wait-for-device; adb install -r code/build/Watch.apk | tail -1
       - name: Listen
