@@ -1,9 +1,9 @@
 {
-  "version_code": 1055,
-  "version_name": "1.0.55",
+  "version_code": 1056,
+  "version_name": "1.0.56",
   "apk_url": "https://github.com/behradmoeini/watch/releases/download/latest/Watch.apk",
-  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.55",
+  "release_url": "https://github.com/behradmoeini/watch/releases/tag/v1.0.56",
   "notes": [
-    "In Persian subtitles, dashes, full stops and exclamation marks are now on the correct side of the line."
+    "Watch has a new logo."
   ]
 }
