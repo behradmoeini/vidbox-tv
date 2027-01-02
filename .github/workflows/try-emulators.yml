@@ -1,0 +1,89 @@
+name: Try emulators
+
+# For a short while: which way of drawing keeps the emulator of the "Openings" workflow from crashing. Publishes nothing.
+# openings/, where the app reads them ("Skip intro"). The series on the app's home page first, then others.
+# The program is scripts/openings.py of the private code. Never add a pull_request trigger here.
+on:
+  workflow_dispatch:
+    inputs:
+      minutes: { description: "How long to go on", default: '240' }
+      ref: { description: "Branch of the code", default: main }
+      look: { description: "Keep the app's log, encrypted", type: boolean, default: false }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try-emulators
+  cancel-in-progress: false
+
+jobs:
+  hear:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: angle34, gpu: swangle_indirect, api: 34, x: '' }
+          - { n: angle30, gpu: swangle_indirect, api: 30, x: '' }
+          - { n: swift30, gpu: swiftshader_indirect, api: 30, x: '' }
+          - { n: host34, gpu: host, api: 34, x: 'xvfb-run -a' }
+          - { n: lava34, gpu: lavapipe, api: 34, x: '' }
+          - { n: novk34, gpu: swiftshader_indirect, api: 34, x: '', f: '-feature -Vulkan,-GLDirectMem,-HWCodec' }
+    env:
+      LOG_KEY: ${{ secrets.LOG_KEY }}
+      CODE_REPO: behradmoeini/vidbox-tv-code
+      # Also used by openings.py, when the emulator freezes.
+      EMULATOR: >-
+        ANDROID_AVD_HOME="$HOME/.android/avd" ${{ matrix.x }} "$ANDROID_SDK_ROOT/emulator/emulator" ${{ matrix.f }} -avd ear -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -memory 4096 -gpu ${{ matrix.gpu }}
+        >> "$RUNNER_TEMP/emu.log" 2>&1
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: main }
+      - name: Fetch the code
+        env: { CODE_KEY: "${{ secrets.CODE_KEY }}" }
+        run: bash .github/scripts/fetch-code.sh "${{ inputs.ref || 'main' }}"
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: '17' }
+      - name: Build the copy that is only for listening
+        working-directory: code
+        run: |
+          export ANDROID_HOME="$ANDROID_SDK_ROOT"
+          # Its player can be started from outside; the speech programs, which are for ARM only, are left out.
+          python3 - <<'P'
+          s = open('app/AndroidManifest.xml').read(); i = s.index('com.vidbox.tv.VbPlayerActivity')
+          open('app/AndroidManifest.xml', 'w').write(s[:i] + s[i:].replace('exported="false"', 'exported="true"', 1))
+          P
+          rm -rf lib/*; mkdir -p lib/x86_64; : > lib/x86_64/libnone.so
+          bash ../.github/scripts/quiet.sh apk ./scripts/build.sh
+      - name: Start the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          ${{ matrix.x != '' && 'sudo apt-get update -qq; sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 > /dev/null' || 'true' }}
+          S="$ANDROID_SDK_ROOT"; M="$S/cmdline-tools/latest/bin"
+          (yes || true) | "$M/sdkmanager" --install emulator "system-images;android-${{ matrix.api }};google_apis;x86_64" > /dev/null
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME" # the two tools disagree on where it is
+          echo no | "$M/avdmanager" create avd -n ear -k "system-images;android-${{ matrix.api }};google_apis;x86_64" > /dev/null
+          # A small screen: everything is drawn by the processor, and its drawing thread has crashed under a big one.
+          printf 'hw.lcd.width=640\nhw.lcd.height=360\nhw.lcd.density=120\nhw.keyboard=yes\n' > "$RUNNER_TEMP/lcd"
+          C="$ANDROID_AVD_HOME/ear.avd/config.ini"; grep -vE '^(hw\.lcd|skin|hw\.keyboard)' "$C" > "$RUNNER_TEMP/c"; cat "$RUNNER_TEMP/c" "$RUNNER_TEMP/lcd" > "$C"
+          nohup bash -c "$EMULATOR" > /dev/null 2>&1 &
+          export PATH="$S/platform-tools:$PATH"; echo "$S/platform-tools" >> "$GITHUB_PATH"
+          timeout 300 adb wait-for-device || { tail -30 "$RUNNER_TEMP/emu.log"; exit 1; }
+          for i in $(seq 1 120); do [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break; sleep 2; done
+          sleep 5; adb root; sleep 3; adb wait-for-device; adb install -r code/build/Watch.apk | tail -1
+      - name: Listen
+        env: { LOOK: "${{ inputs.look && format('{0}/look', runner.temp) || '' }}" }
+        run: bash .github/scripts/quiet.sh listen python3 -u code/scripts/openings.py openings "${{ inputs.minutes || '240' }}" emulator-5554
+      # What went wrong: the app's own log, encrypted like the other logs (these are public).
+      - name: The app's log
+        if: always() && inputs.look
+        timeout-minutes: 2
+        run: |
+          mkdir -p logs "$RUNNER_TEMP/look"; cp "$RUNNER_TEMP/emu.log" "$RUNNER_TEMP/look/"; sudo dmesg | tail -40 > "$RUNNER_TEMP/look/dmesg.txt"
+          tar cz -C "$RUNNER_TEMP" look | openssl enc -aes-256-cbc -pbkdf2 -pass env:LOG_KEY -out logs/look.enc
+      - uses: actions/upload-artifact@v4
+        if: always() && inputs.look
+        with: { name: 'look-${{ matrix.n }}', path: logs/look.enc, retention-days: 1 }
