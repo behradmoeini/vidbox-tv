@@ -26,9 +26,9 @@ jobs:
     env:
       LOG_KEY: ${{ secrets.LOG_KEY }}
       CODE_REPO: behradmoeini/vidbox-tv-code
-      # Also used by openings.py, when the emulator freezes.
+      # Also used by openings.py, when the emulator freezes. Drawing goes to Mesa: the emulator's own (swiftshader) crashed every few minutes.
       EMULATOR: >-
-        ANDROID_AVD_HOME="$HOME/.android/avd" "$ANDROID_SDK_ROOT/emulator/emulator" -avd ear -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -memory 4096 -gpu swiftshader_indirect
+        ANDROID_AVD_HOME="$HOME/.android/avd" xvfb-run -a "$ANDROID_SDK_ROOT/emulator/emulator" -avd ear -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -memory 4096 -gpu host
         >> "$RUNNER_TEMP/emu.log" 2>&1
     steps:
       - uses: actions/checkout@v5
@@ -53,6 +53,7 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          sudo apt-get update -qq; sudo apt-get install -y -qq xvfb libgl1-mesa-dri libglx-mesa0 > /dev/null
           S="$ANDROID_SDK_ROOT"; M="$S/cmdline-tools/latest/bin"
           (yes || true) | "$M/sdkmanager" --install emulator "system-images;android-34;google_apis;x86_64" > /dev/null
           export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME" # the two tools disagree on where it is
